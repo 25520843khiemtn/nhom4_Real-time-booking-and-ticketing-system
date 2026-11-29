@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Data.SqlClient;
 using TicketBooking.Shared;
+using System.Text;
 
 namespace TicketBooking.Server
 {
@@ -538,6 +539,51 @@ namespace TicketBooking.Server
                 }
             }
             return list;
+        }
+        public string GetMovieContextForAi()
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("DANH SÁCH PHIM ĐANG CHIẾU (Xếp từ HOT nhất xuống):");
+
+            string sql = @"
+        SELECT 
+            m.MovieId,
+            m.Title,
+            m.Genre,
+            m.DurationMinutes,
+            COUNT(CASE WHEN sr.Status = 2 THEN 1 END) AS VeDaBan,
+            COUNT(CASE WHEN sr.Status = 0 THEN 1 END) AS GheConTrong,
+            ISNULL(MIN(st.TicketPrice), 0) AS GiaThapNhat,
+            ISNULL(MAX(st.TicketPrice), 0) AS GiaCaoNhat
+        FROM Movies m
+        LEFT JOIN Showtimes st ON m.MovieId = st.MovieId
+        LEFT JOIN SeatReservations sr ON st.ShowtimeId = sr.ShowtimeId
+        GROUP BY m.MovieId, m.Title, m.Genre, m.DurationMinutes
+        ORDER BY VeDaBan DESC, m.MovieId ASC;";
+
+            using (var conn = new SqlConnection(_connectionString))
+            {
+                conn.Open();
+                using (var cmd = new SqlCommand(sql, conn))
+                using (var reader = cmd.ExecuteReader())
+                {
+                    int rank = 1;
+                    while (reader.Read())
+                    {
+                        sb.AppendLine(string.Format(
+                            "- Top {0}: \"{1}\" | Thể loại: {2} | {3} phút | Đã bán: {4} vé | Còn: {5} ghế | Giá: {6:N0}đ - {7:N0}đ",
+                            rank++,
+                            reader["Title"],
+                            reader["Genre"],
+                            reader["DurationMinutes"],
+                            reader["VeDaBan"],
+                            reader["GheConTrong"],
+                            Convert.ToDecimal(reader["GiaThapNhat"]),
+                            Convert.ToDecimal(reader["GiaCaoNhat"])));
+                    }
+                }
+            }
+            return sb.ToString();
         }
     }
 }

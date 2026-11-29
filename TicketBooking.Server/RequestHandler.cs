@@ -10,6 +10,7 @@ namespace TicketBooking.Server
         private readonly BookingService _bookingService;
         private readonly string _serverId;
         private readonly Action<string> _log;
+        private readonly AiChatService _aiChatService = new AiChatService();
 
         public RequestHandler(BookingService bookingService, string serverId, Action<string> logCallback)
         {
@@ -75,6 +76,10 @@ namespace TicketBooking.Server
                     return ProtocolMessage.CreateResponse(
                         MessageTypes.GET_MOVIES, req.RequestId, ResponseStatus.SUCCESS,
                         _bookingService.GetMovies(), session.UserId ?? req.UserId, _serverId);
+
+                case "AI_CHAT":
+                    return HandleAiChat(req, session);
+
 
                 case MessageTypes.GET_SHOWTIMES:
                     GetShowtimesPayload showReq = req.GetData<GetShowtimesPayload>();
@@ -229,6 +234,34 @@ namespace TicketBooking.Server
             return ProtocolMessage.CreateResponse(
                 MessageTypes.BUY_TICKET, req.RequestId, ok ? ResponseStatus.SUCCESS : ResponseStatus.ERROR,
                 new { Message = message, Transaction = transaction, Seats = soldSeats }, activeUser, _serverId);
+        }
+
+        private class AiChatPayload
+        {
+            public string Prompt { get; set; }
+        }
+
+        private ProtocolMessage HandleAiChat(ProtocolMessage req, ClientSession session)
+        {
+            AiChatPayload payload = req.GetData<AiChatPayload>();
+            string prompt = payload != null ? payload.Prompt : string.Empty;
+
+            if (string.IsNullOrWhiteSpace(prompt))
+            {
+                return ProtocolMessage.CreateResponse(
+                    "AI_CHAT", req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Vui lòng nhập nội dung câu hỏi cho trợ lý AI." },
+                    session.UserId ?? req.UserId, _serverId);
+            }
+
+            _log($"[{session.EndPoint}] Hỏi AI: {prompt}");
+            string movieContext = _bookingService.GetMovieContextForAi();
+            string reply = _aiChatService.AskAsync(prompt, movieContext).GetAwaiter().GetResult();
+
+            return ProtocolMessage.CreateResponse(
+                "AI_CHAT", req.RequestId, ResponseStatus.SUCCESS,
+                new { Reply = reply },
+                session.UserId ?? req.UserId, _serverId);
         }
     }
 }

@@ -180,5 +180,10 @@ namespace TicketBooking.Server
                 }
             }
         }
+
+        public string GetMovieContextForAi()
+        {
+            return _repo.GetMovieContextForAi();
+        }
     }
 }
