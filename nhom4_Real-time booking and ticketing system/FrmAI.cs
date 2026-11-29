@@ -10,9 +10,9 @@ using System.Windows.Forms;
 
 namespace nhom4_Real_time_booking_and_ticketing_system
 {
-    public partial class Form1 : Form
+    public partial class FrmAI : Form
     {
-        public Form1()
+        public FrmAI()
         {
             InitializeComponent();
         }
