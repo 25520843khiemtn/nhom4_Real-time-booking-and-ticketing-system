@@ -18,5 +18,6 @@ namespace TicketBooking.Server
         List<SeatModel> ReleaseExpiredSeats();
         bool ExecuteBuyTransaction(string userId, int showtimeId, List<string> seatIds, decimal unitPrice, out TransactionModel transaction, out string errorMessage);
         List<TransactionModel> GetUserTransactions(string userId);
+        string GetMovieContextForAi();
     }
 }

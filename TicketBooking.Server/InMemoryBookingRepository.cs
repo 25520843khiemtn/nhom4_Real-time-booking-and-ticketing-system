@@ -259,5 +259,9 @@ namespace TicketBooking.Server
                 UnlockTime = source.UnlockTime
             };
         }
+        public string GetMovieContextForAi()
+        {
+            return "Server đang chạy chế độ RAM (chưa kết nối SQL Server).";
+        }
     }
 }
