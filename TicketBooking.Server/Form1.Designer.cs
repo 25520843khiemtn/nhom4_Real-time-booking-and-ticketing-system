@@ -50,7 +50,7 @@
             this.txtPort.Name = "txtPort";
             this.txtPort.Size = new System.Drawing.Size(76, 20);
             this.txtPort.TabIndex = 0;
-            this.txtPort.Text = "9000";
+            this.txtPort.Text = "8001";
             // 
             // btnStart
             // 
@@ -118,7 +118,7 @@
             this.txtSqlConn.Location = new System.Drawing.Point(123, 115);
             this.txtSqlConn.Margin = new System.Windows.Forms.Padding(2, 2, 2, 2);
             this.txtSqlConn.Name = "txtSqlConn";
-            this.txtSqlConn.Size = new System.Drawing.Size(91, 20);
+            this.txtSqlConn.Size = new System.Drawing.Size(760, 20);
             this.txtSqlConn.TabIndex = 7;
             this.txtSqlConn.TextChanged += new System.EventHandler(this.textBox3_TextChanged);
             // 

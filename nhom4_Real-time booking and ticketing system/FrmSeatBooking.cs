@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -32,6 +33,8 @@ namespace nhom4_Real_time_booking_and_ticketing_system
         private readonly ShowtimeModel _selectedShowtime;
 
         private bool _loadingSeats = false;
+        private bool _seatMapBuiltFromServer = false;
+        private DateTime _lastExpiryReloadUtc = DateTime.MinValue;
 
         public FrmSeatBooking()
         {
@@ -87,35 +90,145 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             UpdateSummary();
         }
 
-        private void BuildSeatMap()
+        private void ConfigureSeatGrid(int rowCount, int colCount)
         {
+            int safeRows = Math.Max(1, rowCount);
+            int safeCols = Math.Max(1, colCount);
+
             tlpSeatMap.Controls.Clear();
+            tlpSeatMap.RowStyles.Clear();
+            tlpSeatMap.ColumnStyles.Clear();
             _seatStates.Clear();
 
-            for (int row = 0; row < 6; row++)
+            tlpSeatMap.RowCount = safeRows;
+            tlpSeatMap.ColumnCount = safeCols;
+
+            float colPercent = 100F / safeCols;
+            float rowPercent = 100F / safeRows;
+
+            for (int c = 0; c < safeCols; c++)
+                tlpSeatMap.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, colPercent));
+
+            for (int r = 0; r < safeRows; r++)
+                tlpSeatMap.RowStyles.Add(new RowStyle(SizeType.Percent, rowPercent));
+        }
+
+        private void AddSeatButton(string seatId, int col, int row)
+        {
+            Button btn = new Button
             {
-                for (int col = 0; col < 8; col++)
+                Name = "btnSeat_" + seatId,
+                Text = seatId,
+                Tag = seatId,
+                Dock = DockStyle.Fill,
+                Margin = new Padding(4),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btn.FlatAppearance.BorderSize = 0;
+            btn.Click += SeatButton_Click;
+
+            tlpSeatMap.Controls.Add(btn, col, row);
+            SetSeatState(seatId, SeatState.Available);
+        }
+
+        private static void ParseSeatCoordinate(string seatId, int fallbackIndex, out string rowKey, out int colNum)
+        {
+            string normalized = (seatId ?? string.Empty).Trim().ToUpperInvariant();
+            int splitIndex = 0;
+            while (splitIndex < normalized.Length && !char.IsDigit(normalized[splitIndex]))
+            {
+                splitIndex++;
+            }
+
+            if (splitIndex < normalized.Length && int.TryParse(normalized.Substring(splitIndex), out colNum))
+            {
+                rowKey = splitIndex > 0 ? normalized.Substring(0, splitIndex) : string.Empty;
+                return;
+            }
+
+            rowKey = normalized;
+            colNum = fallbackIndex + 1;
+        }
+
+        private bool HasSameSeatLayout(List<SeatModel> seats)
+        {
+            HashSet<string> serverSeatIds = new HashSet<string>(
+                seats.Where(s => s != null && !string.IsNullOrWhiteSpace(s.SeatId))
+                     .Select(s => s.SeatId.Trim().ToUpperInvariant()),
+                StringComparer.OrdinalIgnoreCase);
+
+            return serverSeatIds.Count > 0 && serverSeatIds.SetEquals(_seatStates.Keys);
+        }
+
+        private void BuildSeatMapFromSeats(List<SeatModel> seats)
+        {
+            if (seats == null || seats.Count == 0)
+                return;
+
+            var parsed = new List<KeyValuePair<string, KeyValuePair<string, int>>>();
+            for (int i = 0; i < seats.Count; i++)
+            {
+                SeatModel seat = seats[i];
+                if (seat == null || string.IsNullOrWhiteSpace(seat.SeatId))
+                    continue;
+
+                string seatId = seat.SeatId.Trim().ToUpperInvariant();
+                string rowKey;
+                int colNum;
+                ParseSeatCoordinate(seatId, i, out rowKey, out colNum);
+                parsed.Add(new KeyValuePair<string, KeyValuePair<string, int>>(
+                    seatId,
+                    new KeyValuePair<string, int>(rowKey, colNum)));
+            }
+
+            if (parsed.Count == 0)
+                return;
+
+            List<string> rows = parsed.Select(x => x.Value.Key).Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToList();
+            List<int> cols = parsed.Select(x => x.Value.Value).Distinct().OrderBy(x => x).ToList();
+
+            tlpSeatMap.SuspendLayout();
+            try
+            {
+                ConfigureSeatGrid(rows.Count, cols.Count);
+
+                foreach (var entry in parsed)
                 {
-                    string id =
-                        ((char)('A' + row)).ToString() + (col + 1);
-
-                    Button btn = new Button
+                    int rowIdx = rows.IndexOf(entry.Value.Key);
+                    int colIdx = cols.IndexOf(entry.Value.Value);
+                    if (tlpSeatMap.GetControlFromPosition(colIdx, rowIdx) == null)
                     {
-                        Name = "btnSeat_" + id,
-                        Text = id,
-                        Tag = id,
-                        Dock = DockStyle.Fill,
-                        Margin = new Padding(3),
-                        FlatStyle = FlatStyle.Flat,
-                        Cursor = Cursors.Hand
-                    };
-
-                    btn.Click += SeatButton_Click;
-
-                    tlpSeatMap.Controls.Add(btn, col, row);
-
-                    SetSeatState(id, SeatState.Available);
+                        AddSeatButton(entry.Key, colIdx, rowIdx);
+                    }
                 }
+            }
+            finally
+            {
+                tlpSeatMap.ResumeLayout(true);
+            }
+        }
+
+        private void BuildSeatMap()
+        {
+            tlpSeatMap.SuspendLayout();
+            try
+            {
+                ConfigureSeatGrid(6, 8);
+
+                for (int row = 0; row < 6; row++)
+                {
+                    for (int col = 0; col < 8; col++)
+                    {
+                        string id = ((char)('A' + row)).ToString() + (col + 1);
+                        AddSeatButton(id, col, row);
+                    }
+                }
+            }
+            finally
+            {
+                tlpSeatMap.ResumeLayout(true);
             }
         }
 
@@ -193,10 +306,15 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 {
                     SetSeatState(seatId, SeatState.Mine);
 
-                    if (seat.UnlockTime.HasValue)
+                    if (seat.RemainingSeconds.HasValue)
                     {
                         _heldSeatExpiry[seatId] =
-                            seat.UnlockTime.Value;
+                            DateTime.UtcNow.AddSeconds(Math.Max(0, seat.RemainingSeconds.Value));
+                    }
+                    else if (seat.UnlockTime.HasValue)
+                    {
+                        _heldSeatExpiry[seatId] =
+                            seat.UnlockTime.Value.ToUniversalTime();
                     }
                 }
                 else
@@ -243,6 +361,8 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
                 ProtocolMessage response =
                     await AppSession.Connection.SendRequestAsync(request);
+                if (IsDisposed || Disposing)
+                    return;
 
                 if (response.Status != ResponseStatus.SUCCESS)
                 {
@@ -257,6 +377,12 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 {
                     SetMessage("Dữ liệu ghế từ Server không hợp lệ.");
                     return;
+                }
+
+                if (!_seatMapBuiltFromServer || !HasSameSeatLayout(seats))
+                {
+                    BuildSeatMapFromSeats(seats);
+                    _seatMapBuiltFromServer = true;
                 }
 
                 _heldSeatExpiry.Clear();
@@ -343,6 +469,8 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 };
 
                 ProtocolMessage response = await AppSession.Connection.SendRequestAsync(request);
+                if (IsDisposed || Disposing)
+                    return;
 
                 string message =
                     response.Data?["Message"]?.ToString();
@@ -365,12 +493,16 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             }
             catch (Exception ex)
             {
+                if (IsDisposed || Disposing)
+                    return;
+
                 SetMessage("Lỗi giữ ghế: " + ex.Message);
                 await LoadSeatsAsync();
             }
             finally
             {
-                UpdateSummary();
+                if (!IsDisposed && !Disposing)
+                    UpdateSummary();
             }
         }
 
@@ -404,6 +536,8 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
                 ProtocolMessage response =
                     await AppSession.Connection.SendRequestAsync(request);
+                if (IsDisposed || Disposing)
+                    return;
 
                 string message =
                     response.Data?["Message"]?.ToString();
@@ -429,12 +563,16 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             }
             catch (Exception ex)
             {
+                if (IsDisposed || Disposing)
+                    return;
+
                 SetMessage("Lỗi hủy giữ ghế: " + ex.Message);
                 await LoadSeatsAsync();
             }
             finally
             {
-                UpdateSummary();
+                if (!IsDisposed && !Disposing)
+                    UpdateSummary();
             }
         }
 
@@ -450,10 +588,14 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
             foreach (string seatId in seatIds)
             {
+                if (IsDisposed || Disposing)
+                    return;
+
                 await CancelSeatAsync(seatId);
             }
 
-            SetMessage("Đã xử lý yêu cầu hủy giữ ghế.");
+            if (!IsDisposed && !Disposing)
+                SetMessage("Đã xử lý yêu cầu hủy giữ ghế.");
         }
 
         private void Connection_MessageReceived(ProtocolMessage message)
@@ -478,6 +620,9 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
         private void HandleSeatUpdatedMessage(ProtocolMessage message)
         {
+            if (IsDisposed || Disposing)
+                return;
+
             try
             {
                 SeatUpdatedPayload payload =
@@ -502,6 +647,9 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
         private async void timerHold_Tick(object sender, EventArgs e)
         {
+            if (IsDisposed || Disposing)
+                return;
+
             if (_heldSeatExpiry.Count == 0)
             {
                 lblCountdown.Text = "Thời gian giữ: --:--";
@@ -509,19 +657,24 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             }
 
             DateTime earliestExpiry = _heldSeatExpiry.Values.Min();
-            TimeSpan remaining = earliestExpiry - DateTime.Now;
+            TimeSpan remaining = earliestExpiry - DateTime.UtcNow;
 
             if (remaining.TotalSeconds <= 0)
             {
                 lblCountdown.Text = "Đang xác nhận trạng thái ghế...";
 
-                await LoadSeatsAsync();
+                if (!_loadingSeats && (DateTime.UtcNow - _lastExpiryReloadUtc).TotalSeconds >= 2)
+                {
+                    _lastExpiryReloadUtc = DateTime.UtcNow;
+                    await LoadSeatsAsync();
+                }
                 return;
             }
 
+            int totalMinutes = (int)Math.Floor(remaining.TotalMinutes);
             lblCountdown.Text =
                 "Thời gian giữ: " +
-                remaining.Minutes.ToString("00") + ":" +
+                totalMinutes.ToString("00") + ":" +
                 remaining.Seconds.ToString("00");
         }
 
@@ -558,6 +711,8 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 };
 
                 ProtocolMessage response = await AppSession.Connection.SendRequestAsync(request);
+                if (IsDisposed || Disposing)
+                    return;
 
                 string message = response.Data?["Message"]?.ToString();
 
@@ -580,16 +735,32 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                     }
                 }
 
+                TransactionModel transaction =
+                    response.Data?["Transaction"]?.ToObject<TransactionModel>();
+                string receiptPath = TrySaveTicketReceipt(transaction, seatIds);
+
                 _heldSeatExpiry.Clear();
 
                 UpdateSummary();
 
                 SetMessage(message ?? "Thanh toán thành công.");
-                MessageBox.Show("Mua vé thành công!\n" + "Suất chiếu: " + _selectedShowtime.RoomName + " - " + _selectedShowtime.StartTime.ToString("dd/MM/yyyy HH:mm") + "\n" + "Ghế: " + string.Join(", ", seatIds) + "\n" + "Tổng tiền: " + (seatIds.Count * _selectedShowtime.TicketPrice).ToString("N0") + " VNĐ\n" + "Bạn có thể xem lại trong mục Lịch sử.", "Mua vé thành công", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                string receiptLine = !string.IsNullOrEmpty(receiptPath)
+                    ? "\nĐã lưu biên nhận: " + receiptPath
+                    : "";
+                MessageBox.Show(
+                    "Mua vé thành công!\n" +
+                    "Suất chiếu: " + _selectedShowtime.RoomName + " - " + _selectedShowtime.StartTime.ToString("dd/MM/yyyy HH:mm") + "\n" +
+                    "Ghế: " + string.Join(", ", seatIds) + "\n" +
+                    "Tổng tiền: " + (seatIds.Count * _selectedShowtime.TicketPrice).ToString("N0") + " VNĐ\n" +
+                    "Bạn có thể xem lại trong mục Lịch sử." + receiptLine,
+                    "Mua vé thành công", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                SetMessage("Mất kết nối khi thanh toán. Hệ thống đang kết nối lại.");
+                if (IsDisposed || Disposing)
+                    return;
+
+                SetMessage("Mất kết nối khi thanh toán (" + ex.Message + "). Hệ thống đang kết nối lại.");
                 MessageBox.Show(
                     "Kết nối bị gián đoạn trong lúc thanh toán nên chưa biết vé đã được mua hay chưa.\n" +
                     "Sau khi kết nối lại, hãy mở mục Lịch sử để kiểm tra trước khi mua lại.",
@@ -597,7 +768,52 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             }
             finally
             {
-                UpdateSummary();
+                if (!IsDisposed && !Disposing)
+                    UpdateSummary();
+            }
+        }
+
+        private string TrySaveTicketReceipt(TransactionModel transaction, List<string> seatIds)
+        {
+            try
+            {
+                string ticketsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Tickets");
+                Directory.CreateDirectory(ticketsDir);
+
+                string txLabel = transaction != null && transaction.TransactionId > 0
+                    ? transaction.TransactionId.ToString()
+                    : DateTime.Now.ToString("yyyyMMdd_HHmmss");
+                string fileName = "Ve_" + txLabel + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".txt";
+                string fullPath = Path.Combine(ticketsDir, fileName);
+
+                string movieTitle = transaction != null && !string.IsNullOrWhiteSpace(transaction.MovieTitle)
+                    ? transaction.MovieTitle
+                    : "Suất #" + _selectedShowtime.ShowtimeId;
+                decimal totalPrice = transaction != null && transaction.TotalPrice > 0
+                    ? transaction.TotalPrice
+                    : seatIds.Count * _selectedShowtime.TicketPrice;
+
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine("========================================");
+                sb.AppendLine("           VÉ XEM PHIM ĐIỆN TỬ          ");
+                sb.AppendLine("========================================");
+                sb.AppendLine("Mã giao dịch : " + (transaction != null && transaction.TransactionId > 0 ? "#" + transaction.TransactionId : "N/A"));
+                sb.AppendLine("Tài khoản    : " + (AppSession.Username ?? AppSession.UserId ?? "N/A"));
+                sb.AppendLine("Phim         : " + movieTitle);
+                sb.AppendLine("Phòng chiếu  : " + (_selectedShowtime.RoomName ?? "N/A"));
+                sb.AppendLine("Suất chiếu   : " + _selectedShowtime.StartTime.ToString("dd/MM/yyyy HH:mm"));
+                sb.AppendLine("Ghế đã mua   : " + string.Join(", ", seatIds));
+                sb.AppendLine("Tổng tiền    : " + totalPrice.ToString("N0") + " VNĐ");
+                sb.AppendLine("Thời gian in : " + DateTime.Now.ToString("dd/MM/yyyy HH:mm:ss"));
+                sb.AppendLine("Server xử lý : " + (AppSession.ServerId ?? "N/A"));
+                sb.AppendLine("========================================");
+
+                File.WriteAllText(fullPath, sb.ToString(), new UTF8Encoding(true));
+                return fullPath;
+            }
+            catch
+            {
+                return null;
             }
         }
 
@@ -628,8 +844,28 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
         private void SetMessage(string message)
         {
-            if (lblMessage != null)
-                lblMessage.Text = message;
+            if (IsDisposed || Disposing || lblMessage == null || lblMessage.IsDisposed)
+                return;
+
+            if (InvokeRequired)
+            {
+                if (IsHandleCreated)
+                {
+                    try
+                    {
+                        BeginInvoke(new Action<string>(SetMessage), message);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                    catch (InvalidOperationException)
+                    {
+                    }
+                }
+                return;
+            }
+
+            lblMessage.Text = message;
         }
         private void AppSession_Reconnected()
         {
@@ -637,18 +873,32 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
             BeginInvoke(new Action(async () =>
             {
+                if (IsDisposed || !IsHandleCreated) return;
                 try
                 {
-                    AppSession.Connection.MessageReceived -= Connection_MessageReceived;
-                    AppSession.Connection.MessageReceived += Connection_MessageReceived;
+                    if (AppSession.Connection != null)
+                    {
+                        AppSession.Connection.MessageReceived -= Connection_MessageReceived;
+                        AppSession.Connection.MessageReceived += Connection_MessageReceived;
+                    }
 
                     SetMessage("Đã kết nối lại. Đang tải lại sơ đồ ghế...");
                     await LoadSeatsAsync();
-                    SetMessage("Đã kết nối lại. Nếu bạn đang giữ ghế, hãy chọn lại.");
+                    if (IsDisposed) return;
+
+                    if (_heldSeatExpiry.Count > 0)
+                    {
+                        SetMessage("Đã kết nối lại tới " + (AppSession.ServerId ?? "Server") + " và khôi phục " + _heldSeatExpiry.Count + " ghế đang giữ.");
+                    }
+                    else
+                    {
+                        SetMessage("Đã kết nối lại tới " + (AppSession.ServerId ?? "Server") + ". Trạng thái ghế đã được cập nhật.");
+                    }
                 }
                 catch (Exception ex)
                 {
-                    SetMessage("Lỗi sau khi kết nối lại: " + ex.Message);
+                    if (!IsDisposed)
+                        SetMessage("Lỗi sau khi kết nối lại: " + ex.Message);
                 }
             }));
         }

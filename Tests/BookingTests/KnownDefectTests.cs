@@ -5,7 +5,6 @@ using Xunit;
 namespace BookingTests;
 
 // Active intended-behavior regressions: never skip or invert these to make the suite green.
-[Trait("Category", "KnownDefect")]
 public class KnownDefectTests
 {
     [Fact]

@@ -210,7 +210,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
             Hide();
 
-            seatForm.FormClosed += (s, args) => Show();
+            seatForm.FormClosed += (s, args) => { if (!IsDisposed) Show(); };
 
             seatForm.Show();
         }

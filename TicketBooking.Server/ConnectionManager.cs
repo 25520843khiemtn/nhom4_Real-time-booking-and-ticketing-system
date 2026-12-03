@@ -12,6 +12,8 @@ namespace TicketBooking.Server
         public string ConnectionId { get; set; }
         public string EndPoint { get; set; }
         public string UserId { get; set; }
+        public bool IsPeer { get; set; }
+        public bool IsProbe { get; set; }
         public TcpClient Client { get; set; }
         public Stream SecureStream { get; set; }
         public StreamWriter Writer { get; set; }
@@ -28,13 +30,38 @@ namespace TicketBooking.Server
             {
                 lock (_lock)
                 {
-                    return _sessions.Count;
+                    return _sessions.Values.Count(s => !s.IsPeer && !s.IsProbe);
                 }
+            }
+        }
+
+        public bool HasActiveUserSession(string userId, string excludeConnectionId = null)
+        {
+            if (string.IsNullOrWhiteSpace(userId)) return false;
+
+            lock (_lock)
+            {
+                return _sessions.Values.Any(s =>
+                    !s.IsPeer &&
+                    !s.IsProbe &&
+                    (excludeConnectionId == null || s.ConnectionId != excludeConnectionId) &&
+                    string.Equals(s.UserId, userId, StringComparison.Ordinal));
             }
         }
 
         public ClientSession AddClient(TcpClient tcpClient, Stream stream)
         {
+            try
+            {
+                if (tcpClient != null)
+                {
+                    tcpClient.SendTimeout = 5000;
+                }
+            }
+            catch
+            {
+            }
+
             ClientSession session = new ClientSession
             {
                 ConnectionId = Guid.NewGuid().ToString("N").Substring(0, 8),

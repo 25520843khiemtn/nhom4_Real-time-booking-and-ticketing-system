@@ -15,33 +15,4 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
         public override string ToString() { return Name + " (" + Endpoint + ")"; }
     }
-
-    public static class ServerConfig
-    {
-        public static readonly List<ServerNode> Nodes = new List<ServerNode>
-        {
-            new ServerNode
-            {
-                Name = "Load Balancer",
-                Host = "127.0.0.1",
-                Port = 9000
-            },
-
-            new ServerNode
-            {
-                Name = "Server-1",
-                Host = "127.0.0.1",
-                Port = 8001
-            },
-
-            new ServerNode
-            {
-                Name = "Server-2",
-                Host = "127.0.0.1",
-                Port = 8002
-            }
-        };
-
-        public static bool AutoFailover { get; set; }
-    }
 }

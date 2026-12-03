@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Text;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace TicketBooking.Shared
@@ -18,6 +19,7 @@ namespace TicketBooking.Shared
         public const string BUY_TICKET = "BUY_TICKET";
         public const string GET_HISTORY = "GET_HISTORY";
         public const string SEAT_UPDATED = "SEAT_UPDATED";
+        public const string AI_CHAT = "AI_CHAT";
 
         // Protocol v2: Đồng bộ liên Server (Multi-Server)
         public const string SERVER_SYNC_SEAT = "SERVER_SYNC_SEAT";
@@ -60,6 +62,8 @@ namespace TicketBooking.Shared
         public string RequestId { get; set; }
         public string UserId { get; set; }
         public string ServerId { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string PeerToken { get; set; }
         public JToken Data { get; set; }
         public string Status { get; set; }
 
@@ -70,7 +74,7 @@ namespace TicketBooking.Shared
 
         public T GetData<T>()
         {
-            if (Data == null) return default(T);
+            if (Data == null || Data.Type == JTokenType.Null) return default(T);
             return Data.ToObject<T>();
         }
 
@@ -125,6 +129,8 @@ namespace TicketBooking.Shared
         public SeatStatus Status { get; set; }
         public string LockedBy { get; set; }
         public DateTime? UnlockTime { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public double? RemainingSeconds { get; set; }
     }
 
     public class GetShowtimesPayload
@@ -165,6 +171,12 @@ namespace TicketBooking.Shared
         public int ShowtimeId { get; set; }
         public DateTime BuyTime { get; set; }
         public decimal TotalPrice { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string MovieTitle { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string RoomName { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public DateTime? StartTime { get; set; }
         public List<TransactionDetailModel> Details { get; set; }
 
         public TransactionModel()
@@ -178,5 +190,10 @@ namespace TicketBooking.Shared
         public int ShowtimeId { get; set; }
         public SeatModel Seat { get; set; }
         public string Reason { get; set; }
+    }
+
+    public class AiChatPayload
+    {
+        public string Prompt { get; set; }
     }
 }
