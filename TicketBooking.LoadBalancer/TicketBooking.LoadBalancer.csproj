@@ -43,6 +43,9 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\TicketBooking.Shared\TlsValidationHelper.cs">
+      <Link>Shared\TlsValidationHelper.cs</Link>
+    </Compile>
     <Compile Include="BackendNode.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

@@ -131,17 +131,24 @@ public class BookingServiceTests
     }
 
     [Fact]
-    public void Remote_sync_notifies_remote_only_without_rebroadcast_or_repository_mutation()
+    public void Remote_sync_notifies_remote_without_rebroadcast_and_protects_sold_seat()
     {
         service.ApplyRemoteSeatSync("server-2", null);
         service.ApplyRemoteSeatSync("server-2", new SeatUpdatedPayload());
         Assert.Empty(remote);
-        var payload = new SeatUpdatedPayload { ShowtimeId = 101, Reason = "SOLD", Seat = new() { ShowtimeId = 101, SeatId = "A1", Status = SeatStatus.Sold } };
-        service.ApplyRemoteSeatSync("server-2", payload);
-        Assert.Same(payload, Assert.Single(remote));
+
+        var soldPayload = new SeatUpdatedPayload { ShowtimeId = 101, Reason = "SOLD", Seat = new() { ShowtimeId = 101, SeatId = "A1", Status = SeatStatus.Sold, LockedBy = "hanh" } };
+        service.ApplyRemoteSeatSync("server-2", soldPayload);
+        Assert.Same(soldPayload, Assert.Single(remote));
         Assert.Empty(local);
-        Assert.Equal(SeatStatus.Available, repo.GetSeat(101, "A1").Status);
+        Assert.Equal(SeatStatus.Sold, repo.GetSeat(101, "A1").Status);
         Assert.Contains(logs, l => l.Contains("server-2"));
+
+        // Gói HELD/CANCELLED đến trễ không được hạ cấp ghế đã bán
+        var staleHold = new SeatUpdatedPayload { ShowtimeId = 101, Reason = "HELD", Seat = new() { ShowtimeId = 101, SeatId = "A1", Status = SeatStatus.Held, LockedBy = "giang", RemainingSeconds = 300 } };
+        service.ApplyRemoteSeatSync("server-2", staleHold);
+        Assert.Equal(SeatStatus.Sold, repo.GetSeat(101, "A1").Status);
+        Assert.Equal("hanh", repo.GetSeat(101, "A1").LockedBy);
     }
 
     [Fact]

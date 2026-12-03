@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 
@@ -14,6 +15,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system.Network
     {
         public static ClientConnection Connection { get; set; }
         public static string UserId { get; set; }
+        public static string Username { get; set; }
         public static string ServerId { get; set; }
 
         // Thông tin dùng để tự đăng nhập lại khi mất kết nối
@@ -24,6 +26,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system.Network
 
         // Mỗi lần Clear() tăng lên 1, để dừng vòng lặp kết nối lại cũ
         private static int _generation;
+        private static int _reconnecting;
 
         // Các sự kiện này được phát từ LUỒNG NỀN: nơi nhận phải dùng BeginInvoke
         public static event Action Reconnected;
@@ -37,7 +40,14 @@ namespace nhom4_Real_time_booking_and_ticketing_system.Network
             Clear();
 
             ClientConnection c = new ClientConnection();
-            await c.ConnectAsync(host, port, AppConfig.ServerThumbprint);
+            await c.ConnectAsync(
+                host,
+                port,
+                AppConfig.AllowedThumbprintsCsv,
+                AppConfig.TlsValidationMode,
+                AppConfig.TlsTargetHost,
+                AppConfig.ConnectTimeoutMs,
+                AppConfig.KeepAliveIntervalSeconds);
 
             c.ConnectionClosed += OnConnectionClosed;
             Connection = c;
@@ -61,82 +71,104 @@ namespace nhom4_Real_time_booking_and_ticketing_system.Network
 
             if (Connection != null)
             {
+                Connection.ConnectionClosed -= OnConnectionClosed;
                 Connection.Dispose();
                 Connection = null;
             }
 
             UserId = null;
+            Username = null;
             ServerId = null;
         }
 
         private static async void OnConnectionClosed(Exception ex)
         {
             if (_username == null) return;   // chưa đăng nhập hoặc đã đăng xuất
+            if (Interlocked.CompareExchange(ref _reconnecting, 1, 0) != 0) return;
 
-            int gen = _generation;
-            string user = _username;
-            string pass = _encodedPassword;
-            string host = Host;
-            int port = Port;
-
-            // Giữ nguyên Current, chỉ đổi thành "mất kết nối"
-            ServerSession.Set(ServerSession.Current, false);
-
-            for (int attempt = 1; attempt <= 15; attempt++)
+            try
             {
-                await Task.Delay(2000);
-                if (gen != _generation) return;   // người dùng đã đăng xuất
+                int gen = _generation;
+                string user = _username;
+                string pass = _encodedPassword;
+                string host = Host;
+                int port = Port;
 
-                ClientConnection c = null;
-                try
+                // Giữ nguyên Current, chỉ đổi thành "mất kết nối"
+                ServerSession.Set(ServerSession.Current, false);
+
+                for (int attempt = 1; attempt <= 15; attempt++)
                 {
-                    c = new ClientConnection();
-                    await c.ConnectAsync(host, port, AppConfig.ServerThumbprint);
+                    await Task.Delay(2000);
+                    if (gen != _generation) return;   // người dùng đã đăng xuất
 
-                    ProtocolMessage login = await c.SendRequestAsync(new ProtocolMessage
+                    ClientConnection c = null;
+                    try
                     {
-                        MessageType = MessageTypes.LOGIN,
-                        Data = JObject.FromObject(new LoginPayload { Username = user, Password = pass })
-                    });
+                        c = new ClientConnection();
+                        await c.ConnectAsync(
+                            host,
+                            port,
+                            AppConfig.AllowedThumbprintsCsv,
+                            AppConfig.TlsValidationMode,
+                            AppConfig.TlsTargetHost,
+                            AppConfig.ConnectTimeoutMs,
+                            AppConfig.KeepAliveIntervalSeconds);
 
-                    if (login.Status != ResponseStatus.SUCCESS)
-                    {
-                        c.Dispose();
-                        break;   // tài khoản không hợp lệ nữa thì dừng
+                        ProtocolMessage login = await c.SendRequestAsync(new ProtocolMessage
+                        {
+                            MessageType = MessageTypes.LOGIN,
+                            Data = JObject.FromObject(new LoginPayload { Username = user, Password = pass })
+                        });
+
+                        if (login.Status != ResponseStatus.SUCCESS)
+                        {
+                            c.Dispose();
+                            break;   // tài khoản không hợp lệ nữa thì dừng
+                        }
+
+                        if (gen != _generation) { c.Dispose(); return; }
+
+                        c.ConnectionClosed += OnConnectionClosed;
+                        ClientConnection old = Connection;
+                        Connection = c;
+                        if (old != null)
+                        {
+                            old.ConnectionClosed -= OnConnectionClosed;
+                            old.Dispose();
+                        }
+
+                        UserId = login.UserId;
+                        Username = login.Data?["Username"]?.ToString() ?? user;
+                        ServerId = login.ServerId;
+
+                        ServerSession.Set(new ServerNode
+                        {
+                            Name = string.IsNullOrEmpty(login.ServerId) ? "Load Balancer" : login.ServerId,
+                            Host = host,
+                            Port = port
+                        }, true);
+
+                        Action ok = Reconnected;
+                        if (ok != null) ok();
+                        return;
                     }
-
-                    if (gen != _generation) { c.Dispose(); return; }
-
-                    c.ConnectionClosed += OnConnectionClosed;
-                    ClientConnection old = Connection;
-                    Connection = c;
-                    if (old != null) old.Dispose();
-
-                    UserId = login.UserId;
-                    ServerId = login.ServerId;
-
-                    ServerSession.Set(new ServerNode
+                    catch
                     {
-                        Name = string.IsNullOrEmpty(login.ServerId) ? "Load Balancer" : login.ServerId,
-                        Host = host,
-                        Port = port
-                    }, true);
-
-                    Action ok = Reconnected;
-                    if (ok != null) ok();
-                    return;
+                        if (c != null) c.Dispose();   // thất bại -> thử lại vòng sau
+                    }
                 }
-                catch
+
+                if (gen == _generation)
                 {
-                    if (c != null) c.Dispose();   // thất bại -> thử lại vòng sau
+                    ServerSession.Set(null, false);
+                    Action fail = ReconnectFailed;
+                    if (fail != null) fail();
                 }
             }
-
-            if (gen == _generation)
+            finally
             {
-                ServerSession.Set(null, false);
-                Action fail = ReconnectFailed;
-                if (fail != null) fail();
+                Interlocked.Exchange(ref _reconnecting, 0);
             }
         }
     }

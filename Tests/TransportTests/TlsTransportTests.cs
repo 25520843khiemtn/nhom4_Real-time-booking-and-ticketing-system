@@ -80,6 +80,94 @@ public class TlsTransportTests
         Assert.Equal("HELD", received.Reason);
     }
 
+    [Fact]
+    public async Task Multi_session_disconnect_preserves_hold_until_last_session_closes_and_shutdown_keeps_seats()
+    {
+        using var certificate = Certificate();
+        var path = Path.Combine(AppContext.BaseDirectory, $"test-{Guid.NewGuid():N}.pfx");
+        File.WriteAllBytes(path, certificate.Export(X509ContentType.Pfx, "test-only"));
+        var server = new TcpServer();
+        var logs = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        server.OnLog += logs.Enqueue;
+        try
+        {
+            server.Start("multi-session-test", "127.0.0.1", 0, "", null, path, "test-only");
+            int port = Loopback.BoundPort(server);
+
+            var secondClient = await Loopback.Connect(port);
+            using var secondTls = await AuthenticateAsync(secondClient, certificate);
+            using var secondWriter = new StreamWriter(secondTls, new UTF8Encoding(false), 1024, true) { AutoFlush = true };
+            using var secondReader = new StreamReader(secondTls, Encoding.UTF8, false, 1024, true);
+
+            await SendAndReadAsync(secondWriter, secondReader, MessageTypes.LOGIN, new LoginPayload { Username = "khiem", Password = Base64Helper.Encode("123456") });
+
+            using (var firstClient = await Loopback.Connect(port))
+            using (var firstTls = await AuthenticateAsync(firstClient, certificate))
+            using (var firstWriter = new StreamWriter(firstTls, new UTF8Encoding(false), 1024, true) { AutoFlush = true })
+            using (var firstReader = new StreamReader(firstTls, Encoding.UTF8, false, 1024, true))
+            {
+                await SendAndReadAsync(firstWriter, firstReader, MessageTypes.LOGIN, new LoginPayload { Username = "khiem", Password = Base64Helper.Encode("123456") });
+                var holdResp = await SendAndReadAsync(firstWriter, firstReader, MessageTypes.HOLD_SEAT, new SeatActionPayload { ShowtimeId = 101, SeatId = "A1" });
+                Assert.Equal(ResponseStatus.SUCCESS, holdResp.Status);
+            }
+
+            // Đợi nhẹ để Server xử lý xong đóng kết nối của phiên 1
+            await Task.Delay(150);
+            var seatsAfterFirstClose = await SendAndReadAsync(secondWriter, secondReader, MessageTypes.GET_SEATS, new GetSeatsPayload { ShowtimeId = 101 });
+            var a1StillHeld = seatsAfterFirstClose.GetData<List<SeatModel>>().Single(s => s.SeatId == "A1");
+            Assert.Equal(SeatStatus.Held, a1StillHeld.Status);
+            Assert.Equal("khiem", a1StillHeld.LockedBy);
+            Assert.DoesNotContain(logs, l => l.Contains("[DISCONNECT]"));
+
+            // Đóng nốt phiên cuối -> ghế mới tự động nhả
+            secondClient.Dispose();
+            await Loopback.Until(() => logs.Any(l => l.Contains("[DISCONNECT]") && l.Contains("A1")));
+
+            // Kiểm tra server.Stop() (failover shutdown) không gọi ReleaseSeatsByUser làm nhả ghế
+            using var thirdClient = await Loopback.Connect(port);
+            using var thirdTls = await AuthenticateAsync(thirdClient, certificate);
+            using var thirdWriter = new StreamWriter(thirdTls, new UTF8Encoding(false), 1024, true) { AutoFlush = true };
+            using var thirdReader = new StreamReader(thirdTls, Encoding.UTF8, false, 1024, true);
+            await SendAndReadAsync(thirdWriter, thirdReader, MessageTypes.LOGIN, new LoginPayload { Username = "hanh", Password = Base64Helper.Encode("123456") });
+            var holdA2 = await SendAndReadAsync(thirdWriter, thirdReader, MessageTypes.HOLD_SEAT, new SeatActionPayload { ShowtimeId = 101, SeatId = "A2" });
+            Assert.Equal(ResponseStatus.SUCCESS, holdA2.Status);
+
+            server.Stop();
+            await Task.Delay(150);
+            Assert.DoesNotContain(logs, l => l.Contains("[DISCONNECT]") && l.Contains("A2"));
+        }
+        finally
+        {
+            server.Stop();
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    private static async Task<SslStream> AuthenticateAsync(TcpClient client, X509Certificate2 certificate)
+    {
+        var tls = new SslStream(client.GetStream(), false, (_, cert, _, _) =>
+            cert != null && cert.GetCertHashString() == certificate.GetCertHashString());
+        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+        {
+            TargetHost = "localhost",
+            EnabledSslProtocols = SslProtocols.Tls12,
+            CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+        }).WaitAsync(Loopback.Timeout);
+        return tls;
+    }
+
+    private static async Task<ProtocolMessage> SendAndReadAsync(StreamWriter writer, StreamReader reader, string type, object data)
+    {
+        var req = ProtocolMessage.CreateResponse(type, Guid.NewGuid().ToString(), null, data);
+        await writer.WriteLineAsync(JsonConvert.SerializeObject(req)).WaitAsync(Loopback.Timeout);
+        while (true)
+        {
+            string line = await reader.ReadLineAsync().WaitAsync(Loopback.Timeout);
+            var msg = JsonConvert.DeserializeObject<ProtocolMessage>(line);
+            if (msg != null && msg.RequestId == req.RequestId) return msg;
+        }
+    }
+
     private static X509Certificate2 Certificate()
     {
         using var rsa = RSA.Create(2048);

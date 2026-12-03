@@ -59,10 +59,20 @@ namespace TicketBooking.Server
         public bool ValidateLogin(string username, string plainPassword, out string userId)
         {
             userId = null;
+            if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(plainPassword))
+                return false;
+
+            string normalizedUsername = username.Trim();
             string storedHash;
-            if (_users.TryGetValue(username, out storedHash) && BCrypt.Net.BCrypt.Verify(plainPassword, storedHash))
+            lock (_ramLock)
             {
-                userId = username;
+                if (!_users.TryGetValue(normalizedUsername, out storedHash))
+                    return false;
+            }
+
+            if (BCrypt.Net.BCrypt.Verify(plainPassword, storedHash))
+            {
+                userId = normalizedUsername;
                 return true;
             }
             return false;
@@ -71,13 +81,24 @@ namespace TicketBooking.Server
         public bool RegisterUser(string username, string plainPassword, string fullName, out string errorMessage)
         {
             errorMessage = null;
-            if (_users.ContainsKey(username))
+            if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(plainPassword))
             {
-                errorMessage = "Tên đăng nhập đã tồn tại.";
+                errorMessage = "Tên đăng nhập và mật khẩu không được để trống.";
                 return false;
             }
-            _users[username] = BCrypt.Net.BCrypt.HashPassword(plainPassword);
-            return true;
+
+            string normalizedUsername = username.Trim();
+            string passwordHash = BCrypt.Net.BCrypt.HashPassword(plainPassword);
+            lock (_ramLock)
+            {
+                if (_users.ContainsKey(normalizedUsername))
+                {
+                    errorMessage = "Tên đăng nhập đã tồn tại.";
+                    return false;
+                }
+                _users[normalizedUsername] = passwordHash;
+                return true;
+            }
         }
 
         public List<MovieModel> GetMovies() { return _movies.ToList(); }
@@ -188,12 +209,20 @@ namespace TicketBooking.Server
         {
             transaction = null;
             errorMessage = null;
+
+            List<string> normalizedSeatIds = BookingService.NormalizeDistinctSeatIds(seatIds);
+            if (normalizedSeatIds.Count == 0)
+            {
+                errorMessage = "Danh sách ghế thanh toán đang trống.";
+                return false;
+            }
+
             lock (_ramLock)
             {
                 DateTime now = DateTime.Now;
                 List<SeatModel> targetSeats = new List<SeatModel>();
 
-                foreach (string id in seatIds)
+                foreach (string id in normalizedSeatIds)
                 {
                     SeatModel seat = _seats.FirstOrDefault(s => s.ShowtimeId == showtimeId && s.SeatId.Equals(id, StringComparison.OrdinalIgnoreCase));
                     if (seat == null) { errorMessage = $"Ghế {id} không tồn tại."; return false; }
@@ -210,13 +239,19 @@ namespace TicketBooking.Server
                     targetSeats.Add(seat);
                 }
 
+                ShowtimeModel show = _showtimes.FirstOrDefault(s => s.ShowtimeId == showtimeId);
+                MovieModel movie = show != null ? _movies.FirstOrDefault(m => m.MovieId == show.MovieId) : null;
+
                 TransactionModel tx = new TransactionModel
                 {
                     TransactionId = ++_nextTransactionId,
                     UserId = userId,
                     ShowtimeId = showtimeId,
                     BuyTime = DateTime.Now,
-                    TotalPrice = unitPrice * targetSeats.Count
+                    TotalPrice = unitPrice * targetSeats.Count,
+                    MovieTitle = movie != null ? movie.Title : null,
+                    RoomName = show != null ? show.RoomName : null,
+                    StartTime = show != null ? show.StartTime : (DateTime?)null
                 };
 
                 foreach (SeatModel seat in targetSeats)
@@ -248,15 +283,72 @@ namespace TicketBooking.Server
             }
         }
 
+        public void ApplyRemoteSeatSync(SeatModel remoteSeat)
+        {
+            if (remoteSeat == null || string.IsNullOrWhiteSpace(remoteSeat.SeatId)) return;
+            string normalizedSeatId = remoteSeat.SeatId.Trim().ToUpperInvariant();
+
+            lock (_ramLock)
+            {
+                SeatModel seat = _seats.FirstOrDefault(s =>
+                    s.ShowtimeId == remoteSeat.ShowtimeId &&
+                    s.SeatId.Equals(normalizedSeatId, StringComparison.OrdinalIgnoreCase));
+                if (seat == null) return;
+
+                // Không bao giờ hạ cấp ghế đã bán (Sold) nếu gói sync đến trễ
+                if (seat.Status == SeatStatus.Sold && remoteSeat.Status != SeatStatus.Sold)
+                    return;
+
+                if (remoteSeat.Status == SeatStatus.Available)
+                {
+                    seat.Status = SeatStatus.Available;
+                    seat.LockedBy = null;
+                    seat.UnlockTime = null;
+                }
+                else if (remoteSeat.Status == SeatStatus.Held)
+                {
+                    DateTime? syncedUnlock = remoteSeat.RemainingSeconds.HasValue
+                        ? DateTime.Now.AddSeconds(Math.Max(0, remoteSeat.RemainingSeconds.Value))
+                        : remoteSeat.UnlockTime;
+
+                    if (syncedUnlock.HasValue && syncedUnlock.Value <= DateTime.Now)
+                    {
+                        seat.Status = SeatStatus.Available;
+                        seat.LockedBy = null;
+                        seat.UnlockTime = null;
+                    }
+                    else
+                    {
+                        seat.Status = SeatStatus.Held;
+                        seat.LockedBy = remoteSeat.LockedBy;
+                        seat.UnlockTime = syncedUnlock ?? DateTime.Now.AddSeconds(300);
+                    }
+                }
+                else if (remoteSeat.Status == SeatStatus.Sold)
+                {
+                    seat.Status = SeatStatus.Sold;
+                    seat.LockedBy = remoteSeat.LockedBy;
+                    seat.UnlockTime = null;
+                }
+            }
+        }
+
         private SeatModel CloneSeat(SeatModel source)
         {
+            double? remaining = null;
+            if (source.Status == SeatStatus.Held && source.UnlockTime.HasValue)
+            {
+                remaining = Math.Max(0, (source.UnlockTime.Value - DateTime.Now).TotalSeconds);
+            }
+
             return new SeatModel
             {
                 ShowtimeId = source.ShowtimeId,
                 SeatId = source.SeatId,
                 Status = source.Status,
                 LockedBy = source.LockedBy,
-                UnlockTime = source.UnlockTime
+                UnlockTime = source.UnlockTime,
+                RemainingSeconds = remaining
             };
         }
         public string GetMovieContextForAi()

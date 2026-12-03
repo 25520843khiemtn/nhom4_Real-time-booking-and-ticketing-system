@@ -1,5 +1,6 @@
 ﻿using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -8,6 +9,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using Newtonsoft.Json;
 using TicketBooking.Shared;
 
@@ -24,22 +26,33 @@ namespace TicketBooking.Server
         private PeerSyncManager _peerSyncManager;
         private string _serverId = "Server-1";
         private readonly object _fileLock = new object();
+        private bool _logFileErrorReported;
+
+        private const string DefaultPeerAuthToken = "TicketBooking-Cluster-Sync-2026";
 
         public event Action<string> OnLog;
         public event Action<int> OnClientCountChanged;
 
-        public void Start(string serverId, string ipAddress, int port, string peerEndpointsCsv, string sqlConnectionString = null, string certPath = "server.pfx", string certPassword = "123456")
+        public void Start(string serverId, string ipAddress, int port, string peerEndpointsCsv, string sqlConnectionString = null, string certPath = null, string certPassword = null, string peerAuthToken = null)
         {
-            if (!File.Exists(certPath))
+            string resolvedCertPath = !string.IsNullOrWhiteSpace(certPath)
+                ? certPath.Trim()
+                : ReadServerSetting("TlsCertPath", "server.pfx");
+            string resolvedCertPassword = certPassword != null
+                ? certPassword
+                : ReadServerSetting("TlsCertPassword", "123456");
+
+            if (!File.Exists(resolvedCertPath))
             {
-                throw new FileNotFoundException($"Không tìm thấy file chứng chỉ TLS tại: {Path.GetFullPath(certPath)}");
+                throw new FileNotFoundException($"Không tìm thấy file chứng chỉ TLS tại: {Path.GetFullPath(resolvedCertPath)}");
             }
 
             _serverId = string.IsNullOrWhiteSpace(serverId) ? "Server-1" : serverId.Trim();
-            _serverCertificate = new X509Certificate2(certPath, certPassword);
+            _serverCertificate = new X509Certificate2(resolvedCertPath, resolvedCertPassword);
             _connectionManager = new ConnectionManager();
+            string resolvedPeerToken = ResolvePeerAuthToken(peerAuthToken);
 
-            // Nếu có chuỗi kết nối SQL Server của Hạnh -> dùng SqlBookingRepository (hỗ trợ Multi-Server khóa mức dòng)
+            // Nếu có chuỗi kết nối SQL Server -> dùng SqlBookingRepository (hỗ trợ Multi-Server khóa mức dòng)
             // Nếu để trống -> chạy tạm trên RAM để test nhanh
             IBookingRepository repository = !string.IsNullOrWhiteSpace(sqlConnectionString)
                 ? (IBookingRepository)new SqlBookingRepository(sqlConnectionString.Trim())
@@ -49,13 +62,28 @@ namespace TicketBooking.Server
                 ? new string[0]
                 : peerEndpointsCsv.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries);
 
-            _peerSyncManager = new PeerSyncManager(_serverId, peers, WriteLog);
+            string allowedPeerThumbprints = ReadServerSetting("AllowedPeerThumbprints", string.Empty);
+            string rawPeerTlsMode = ReadServerSetting("PeerTlsValidationMode", string.Empty);
+            TlsValidationMode defaultPeerMode = string.IsNullOrWhiteSpace(allowedPeerThumbprints)
+                ? TlsValidationMode.AnyCertificate
+                : TlsValidationMode.ChainOrThumbprint;
+            TlsValidationMode peerTlsMode = TlsValidationHelper.ParseMode(rawPeerTlsMode, defaultPeerMode);
+            string peerTlsTargetHost = ReadServerSetting("PeerTlsTargetHost", "localhost");
+
+            _peerSyncManager = new PeerSyncManager(
+                _serverId,
+                peers,
+                WriteLog,
+                resolvedPeerToken,
+                peerTlsMode,
+                allowedPeerThumbprints,
+                peerTlsTargetHost);
 
             _bookingService = new BookingService(repository, WriteLog);
             _bookingService.OnLocalSeatChanged += HandleLocalSeatChanged;
             _bookingService.OnRemoteSeatSynced += BroadcastSeatUpdateToClients;
 
-            _requestHandler = new RequestHandler(_bookingService, _serverId, WriteLog);
+            _requestHandler = new RequestHandler(_bookingService, _serverId, WriteLog, resolvedPeerToken);
 
             IPAddress ip = string.IsNullOrWhiteSpace(ipAddress) || ipAddress == "0.0.0.0"
                 ? IPAddress.Any
@@ -66,7 +94,7 @@ namespace TicketBooking.Server
             _listener.Start();
 
             string dbMode = !string.IsNullOrWhiteSpace(sqlConnectionString) ? "SQL Server (Shared DB)" : "In-Memory RAM";
-            WriteLog($"Node khởi động thành công tại {ip}:{port} | Chế độ DB: {dbMode} | Peers: {(peers.Length > 0 ? string.Join(", ", peers) : "None")}");
+            WriteLog($"Node khởi động thành công tại {ip}:{port} | DB: {dbMode} | TLS Thumbprint: {_serverCertificate.Thumbprint} | Peers: {(peers.Length > 0 ? string.Join(", ", peers) : "None")}");
 
             Task.Run(() => AcceptLoopAsync(_cts.Token));
             Task.Run(() => _bookingService.StartTimeoutWatcherAsync(_cts.Token));
@@ -113,8 +141,8 @@ namespace TicketBooking.Server
                 );
 
                 session = _connectionManager.AddClient(tcpClient, sslStream);
-                WriteLog($"Kết nối TLS mới: {session.EndPoint} (ID: {session.ConnectionId})");
                 OnClientCountChanged?.Invoke(_connectionManager.ActiveCount);
+                bool connectionLogged = false;
 
                 using (StreamReader reader = new StreamReader(sslStream, new UTF8Encoding(false), false, 1024, leaveOpen: true))
                 {
@@ -124,8 +152,20 @@ namespace TicketBooking.Server
                         if (line == null) break;
                         if (string.IsNullOrWhiteSpace(line)) continue;
 
-                        string responseJson = _requestHandler.HandleRawMessage(line, session);
+                        bool wasClient = !session.IsPeer && !session.IsProbe;
+                        string responseJson = await _requestHandler.HandleRawMessageAsync(line, session);
                         _connectionManager.SendToClient(session, responseJson);
+
+                        if (!connectionLogged && !session.IsPeer && !session.IsProbe)
+                        {
+                            WriteLog($"Kết nối TLS mới: {session.EndPoint} (ID: {session.ConnectionId})");
+                            connectionLogged = true;
+                        }
+
+                        if (wasClient && (session.IsPeer || session.IsProbe))
+                        {
+                            OnClientCountChanged?.Invoke(_connectionManager.ActiveCount);
+                        }
                     }
                 }
             }
@@ -135,7 +175,10 @@ namespace TicketBooking.Server
             }
             catch (IOException)
             {
-                WriteLog($"Kết nối {remoteEndPoint} đã đóng.");
+                if (session == null || (!session.IsPeer && !session.IsProbe))
+                {
+                    WriteLog($"Kết nối {remoteEndPoint} đã đóng.");
+                }
             }
             catch (Exception ex)
             {
@@ -145,11 +188,20 @@ namespace TicketBooking.Server
             {
                 if (session != null)
                 {
-                    if (!string.IsNullOrWhiteSpace(session.UserId))
+                    bool isServerShuttingDown = token.IsCancellationRequested;
+                    string disconnectedUserId = session.UserId;
+                    string disconnectedConnectionId = session.ConnectionId;
+
+                    _connectionManager.RemoveClient(disconnectedConnectionId);
+
+                    // Chỉ giải phóng ghế nếu Server KHÔNG đang tắt (failover) và User không còn phiên nào khác hoạt động
+                    if (!isServerShuttingDown
+                        && !string.IsNullOrWhiteSpace(disconnectedUserId)
+                        && !_connectionManager.HasActiveUserSession(disconnectedUserId))
                     {
-                        _bookingService.ReleaseSeatsByUser(session.UserId);
+                        _bookingService.ReleaseSeatsByUser(disconnectedUserId);
                     }
-                    _connectionManager.RemoveClient(session.ConnectionId);
+
                     OnClientCountChanged?.Invoke(_connectionManager.ActiveCount);
                 }
                 else
@@ -162,7 +214,17 @@ namespace TicketBooking.Server
         private void HandleLocalSeatChanged(SeatUpdatedPayload payload)
         {
             BroadcastSeatUpdateToClients(payload);
-            _ = _peerSyncManager.SyncSeatToPeersAsync(payload);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await _peerSyncManager.SyncSeatToPeersAsync(payload);
+                }
+                catch (Exception ex)
+                {
+                    WriteLog($"[PEER_SYNC] Lỗi đồng bộ bất đồng bộ: {ex.Message}");
+                }
+            });
         }
 
         private void BroadcastSeatUpdateToClients(SeatUpdatedPayload payload)
@@ -179,6 +241,43 @@ namespace TicketBooking.Server
             _connectionManager.Broadcast(json);
         }
 
+        private static string ResolvePeerAuthToken(string explicitToken)
+        {
+            if (!string.IsNullOrWhiteSpace(explicitToken)) return explicitToken.Trim();
+            return ReadServerSetting("PeerAuthToken", DefaultPeerAuthToken);
+        }
+
+        private static string ReadServerSetting(string key, string fallback)
+        {
+            try
+            {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string[] candidates =
+                {
+                    Path.Combine(baseDir, "TicketBooking.Server.exe.config"),
+                    Path.Combine(baseDir, AppDomain.CurrentDomain.FriendlyName + ".config")
+                };
+
+                string configPath = candidates.FirstOrDefault(File.Exists);
+                if (!string.IsNullOrWhiteSpace(configPath))
+                {
+                    XDocument doc = XDocument.Load(configPath);
+                    XElement entry = doc
+                        .Descendants("appSettings")
+                        .Elements("add")
+                        .FirstOrDefault(e => string.Equals((string)e.Attribute("key"), key, StringComparison.OrdinalIgnoreCase));
+
+                    string value = entry != null ? (string)entry.Attribute("value") : null;
+                    if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
+                }
+            }
+            catch
+            {
+            }
+
+            return fallback;
+        }
+
         private void WriteLog(string message)
         {
             string logLine = $"[{DateTime.Now:HH:mm:ss}] [{_serverId}] {message}";
@@ -192,8 +291,13 @@ namespace TicketBooking.Server
                     File.AppendAllText(logPath, logLine + Environment.NewLine, Encoding.UTF8);
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                if (!_logFileErrorReported)
+                {
+                    _logFileErrorReported = true;
+                    OnLog?.Invoke($"[{DateTime.Now:HH:mm:ss}] [{_serverId}] [WARN] Không thể ghi file log: {ex.Message}");
+                }
             }
         }
     }

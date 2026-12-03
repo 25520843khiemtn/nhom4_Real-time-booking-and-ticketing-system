@@ -223,6 +223,25 @@ public class RepositoryTests
         Assert.Equal(SeatStatus.Sold, repo.GetSeat(101, "A1").Status);
     }
 
+    [Fact]
+    public void Hold_sets_remaining_seconds_and_purchase_orders_seats_and_populates_showtime_metadata()
+    {
+        Assert.True(repo.TryHoldSeat("khiem", 101, "B2", 300, out var held, out _));
+        Assert.NotNull(held.RemainingSeconds);
+        Assert.InRange(held.RemainingSeconds.Value, 290, 300);
+
+        var fetched = repo.GetSeat(101, "B2");
+        Assert.NotNull(fetched.RemainingSeconds);
+        Assert.InRange(fetched.RemainingSeconds.Value, 290, 300);
+
+        Assert.True(repo.TryHoldSeat("khiem", 101, "A1", 300, out _, out _));
+        Assert.True(repo.ExecuteBuyTransaction("khiem", 101, new() { "B2", "A1" }, 85000m, out var tx, out _));
+        Assert.Equal(new[] { "A1", "B2" }, tx.Details.Select(d => d.SeatId));
+        Assert.Equal("Lật Mặt 8: Vòng Tay Nắng", tx.MovieTitle);
+        Assert.Equal("Phòng 01", tx.RoomName);
+        Assert.NotNull(tx.StartTime);
+    }
+
     private void Hold(string user, string id, int seconds = 300) =>
         Assert.True(repo.TryHoldSeat(user, 101, id, seconds, out _, out _));
 

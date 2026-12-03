@@ -27,11 +27,12 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             Load += FrmMovieList_Load;
             btnLogout.Click += btnLogout_Click;
             btnHistory.Click += btnHistory_Click;
+            btnAI.Click += btnAI_Click;
         }
 
         private async void FrmMovieList_Load(object sender, EventArgs e)
         {
-            lblWelcome.Text = "Xin chào, " + AppSession.UserId;
+            lblWelcome.Text = "Xin chào, " + (AppSession.Username ?? AppSession.UserId);
             await LoadMoviesAsync();
         }
 
@@ -243,6 +244,14 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             Hide();
             history.FormClosed += (s, args) => { if (!IsDisposed) Show(); };
             history.Show();
+        }
+
+        private void btnAI_Click(object sender, EventArgs e)
+        {
+            FrmAI aiForm = new FrmAI();
+            Hide();
+            aiForm.FormClosed += (s, args) => { if (!IsDisposed) Show(); };
+            aiForm.Show();
         }
     }
 }

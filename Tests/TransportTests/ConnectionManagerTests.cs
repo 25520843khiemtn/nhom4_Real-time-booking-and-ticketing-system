@@ -52,4 +52,37 @@ public class ConnectionManagerTests
         }
         finally { manager.ClearAll(); }
     }
+
+    [Fact]
+    public async Task Peer_and_probe_sessions_are_excluded_from_active_count_and_user_session_check()
+    {
+        using var c1 = await SocketPair.Create();
+        using var c2 = await SocketPair.Create();
+        using var peer = await SocketPair.Create();
+        using var probe = await SocketPair.Create();
+        var manager = new ConnectionManager();
+        try
+        {
+            var s1 = manager.AddClient(c1.Server, c1.Server.GetStream());
+            s1.UserId = "khiem";
+            var s2 = manager.AddClient(c2.Server, c2.Server.GetStream());
+            s2.UserId = "khiem";
+            var sp = manager.AddClient(peer.Server, peer.Server.GetStream());
+            sp.IsPeer = true;
+            var sq = manager.AddClient(probe.Server, probe.Server.GetStream());
+            sq.IsProbe = true;
+
+            Assert.Equal(2, manager.ActiveCount);
+            Assert.True(manager.HasActiveUserSession("khiem", s1.ConnectionId));
+
+            manager.RemoveClient(s1.ConnectionId);
+            Assert.True(manager.HasActiveUserSession("khiem"));
+            Assert.Equal(1, manager.ActiveCount);
+
+            manager.RemoveClient(s2.ConnectionId);
+            Assert.False(manager.HasActiveUserSession("khiem"));
+            Assert.Equal(0, manager.ActiveCount);
+        }
+        finally { manager.ClearAll(); }
+    }
 }

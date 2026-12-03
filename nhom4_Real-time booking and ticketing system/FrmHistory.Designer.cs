@@ -36,6 +36,7 @@
             this.lblMessage = new System.Windows.Forms.Label();
             this.btnBack = new System.Windows.Forms.Button();
             this.btnRefresh = new System.Windows.Forms.Button();
+            this.btnExportTicket = new System.Windows.Forms.Button();
             this.colBuyTime = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colMovie = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.colShowtime = new System.Windows.Forms.DataGridViewTextBoxColumn();
@@ -141,6 +142,20 @@
             this.btnRefresh.Text = "Tải lại";
             this.btnRefresh.UseVisualStyleBackColor = false;
             // 
+            // btnExportTicket
+            // 
+            this.btnExportTicket.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(37)))), ((int)(((byte)(99)))), ((int)(((byte)(235)))));
+            this.btnExportTicket.Cursor = System.Windows.Forms.Cursors.Hand;
+            this.btnExportTicket.FlatAppearance.BorderColor = System.Drawing.Color.FromArgb(((int)(((byte)(96)))), ((int)(((byte)(165)))), ((int)(((byte)(250)))));
+            this.btnExportTicket.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
+            this.btnExportTicket.ForeColor = System.Drawing.Color.White;
+            this.btnExportTicket.Location = new System.Drawing.Point(344, 476);
+            this.btnExportTicket.Name = "btnExportTicket";
+            this.btnExportTicket.Size = new System.Drawing.Size(160, 40);
+            this.btnExportTicket.TabIndex = 6;
+            this.btnExportTicket.Text = "Xuất vé (.txt)";
+            this.btnExportTicket.UseVisualStyleBackColor = false;
+            // 
             // colBuyTime
             // 
             this.colBuyTime.HeaderText = "Thời gian mua";
@@ -204,6 +219,7 @@
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(16)))), ((int)(((byte)(24)))), ((int)(((byte)(39)))));
             this.ClientSize = new System.Drawing.Size(984, 581);
             this.Controls.Add(this.stsMain);
+            this.Controls.Add(this.btnExportTicket);
             this.Controls.Add(this.btnRefresh);
             this.Controls.Add(this.btnBack);
             this.Controls.Add(this.lblMessage);
@@ -233,6 +249,7 @@
         private System.Windows.Forms.Label lblMessage;
         private System.Windows.Forms.Button btnBack;
         private System.Windows.Forms.Button btnRefresh;
+        private System.Windows.Forms.Button btnExportTicket;
         private System.Windows.Forms.DataGridViewTextBoxColumn colBuyTime;
         private System.Windows.Forms.DataGridViewTextBoxColumn colMovie;
         private System.Windows.Forms.DataGridViewTextBoxColumn colShowtime;

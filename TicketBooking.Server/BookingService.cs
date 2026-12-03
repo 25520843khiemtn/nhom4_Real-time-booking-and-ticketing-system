@@ -73,22 +73,28 @@ namespace TicketBooking.Server
             return true;
         }
 
+        internal static List<string> NormalizeDistinctSeatIds(IEnumerable<string> rawSeatIds)
+        {
+            if (rawSeatIds == null) return new List<string>();
+            return rawSeatIds
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Select(s => s.Trim().ToUpperInvariant())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
         public bool BuyTickets(string userId, int showtimeId, List<string> rawSeatIds, out TransactionModel transaction, out List<SeatModel> soldSeats, out string message)
         {
             transaction = null;
             soldSeats = new List<SeatModel>();
 
-            if (rawSeatIds == null || rawSeatIds.Count == 0)
+            List<string> distinctSeatIds = NormalizeDistinctSeatIds(rawSeatIds);
+            if (distinctSeatIds.Count == 0)
             {
                 message = "Danh sách ghế thanh toán đang trống.";
                 return false;
             }
-
-            List<string> distinctSeatIds = rawSeatIds
-                .Where(s => !string.IsNullOrWhiteSpace(s))
-                .Select(s => s.Trim().ToUpper())
-                .Distinct()
-                .ToList();
 
             ShowtimeModel showtime = _repo.GetShowtimeById(showtimeId);
             if (showtime == null)
@@ -134,6 +140,7 @@ namespace TicketBooking.Server
         public void ApplyRemoteSeatSync(string fromServerId, SeatUpdatedPayload payload)
         {
             if (payload == null || payload.Seat == null) return;
+            _repo.ApplyRemoteSeatSync(payload.Seat);
             _log($"[CLUSTER_SYNC] Nhận đồng bộ từ [{fromServerId}]: Ghế {payload.Seat.SeatId} (Suất {payload.ShowtimeId}) -> {payload.Reason}.");
             OnRemoteSeatSynced?.Invoke(payload);
         }

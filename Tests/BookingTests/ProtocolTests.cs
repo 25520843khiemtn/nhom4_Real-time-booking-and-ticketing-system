@@ -106,11 +106,26 @@ public class ProtocolTests
     [Fact]
     public void Message_type_names_are_stable_unique_wire_tokens()
     {
-        var expected = new[] { "PING", "LOGIN", "REGISTER", "GET_MOVIES", "GET_SHOWTIMES", "GET_SEATS", "HOLD_SEAT", "CANCEL_HOLD", "BUY_TICKET", "GET_HISTORY", "SEAT_UPDATED", "SERVER_SYNC_SEAT", "SERVER_HEARTBEAT" };
+        var expected = new[] { "PING", "LOGIN", "REGISTER", "GET_MOVIES", "GET_SHOWTIMES", "GET_SEATS", "HOLD_SEAT", "CANCEL_HOLD", "BUY_TICKET", "GET_HISTORY", "SEAT_UPDATED", "AI_CHAT", "SERVER_SYNC_SEAT", "SERVER_HEARTBEAT" };
         var actual = typeof(MessageTypes).GetFields().Select(f => (string)f.GetRawConstantValue()).ToArray();
         Assert.Equal(expected.OrderBy(x => x), actual.OrderBy(x => x));
         Assert.Equal(actual.Length, actual.Distinct().Count());
         Assert.Equal("SUCCESS", ResponseStatus.SUCCESS);
         Assert.Equal("ERROR", ResponseStatus.ERROR);
+    }
+
+    [Fact]
+    public void Optional_remaining_seconds_and_transaction_metadata_roundtrip_over_json()
+    {
+        var seat = new SeatModel { ShowtimeId = 101, SeatId = "A1", Status = SeatStatus.Held, LockedBy = "1", RemainingSeconds = 299.5 };
+        var restoredSeat = JsonConvert.DeserializeObject<SeatModel>(JsonConvert.SerializeObject(seat));
+        Assert.Equal(299.5, restoredSeat.RemainingSeconds);
+
+        var start = new DateTime(2026, 12, 3, 19, 30, 0);
+        var tx = new TransactionModel { TransactionId = 7, UserId = "1", ShowtimeId = 101, MovieTitle = "Lật Mặt 8", RoomName = "Phòng 01", StartTime = start, TotalPrice = 85000m };
+        var restoredTx = JsonConvert.DeserializeObject<TransactionModel>(JsonConvert.SerializeObject(tx));
+        Assert.Equal("Lật Mặt 8", restoredTx.MovieTitle);
+        Assert.Equal("Phòng 01", restoredTx.RoomName);
+        Assert.Equal(start, restoredTx.StartTime);
     }
 }

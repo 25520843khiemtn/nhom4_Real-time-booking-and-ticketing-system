@@ -1,55 +1,256 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Data;
 using System.Drawing;
+using System.Globalization;
 using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 using System.Windows.Forms;
+using TicketBooking.Shared;
 
 namespace TicketBooking.Server
 {
     public partial class FrmShowtimeAdmin : Form
     {
-        public FrmShowtimeAdmin()
+        private readonly string _sqlConnectionString;
+        private readonly string _serverId;
+        private readonly string _port;
+        private SqlBookingRepository _sqlRepo;
+
+        private List<MovieModel> _movies = new List<MovieModel>();
+        private List<RoomModel> _rooms = new List<RoomModel>();
+        private List<ShowtimeAdminModel> _allShowtimes = new List<ShowtimeAdminModel>();
+        private bool _suppressFilters;
+
+        private sealed class FilterOption
+        {
+            public int? Id { get; set; }
+            public string Text { get; set; }
+            public override string ToString() { return Text; }
+        }
+
+        public FrmShowtimeAdmin() : this(null, "Server-1", "8001")
+        {
+        }
+
+        public FrmShowtimeAdmin(string sqlConnectionString, string serverId, string port)
         {
             InitializeComponent();
+            _sqlConnectionString = sqlConnectionString != null ? sqlConnectionString.Trim() : string.Empty;
+            _serverId = string.IsNullOrWhiteSpace(serverId) ? "Server-1" : serverId.Trim();
+            _port = string.IsNullOrWhiteSpace(port) ? "8001" : port.Trim();
+
+            dtpFilterDate.ShowCheckBox = true;
+            dtpFilterDate.Checked = false;
+            dtpFilterDate.Value = DateTime.Today;
+
+            btnRefresh.Click += btnRefresh_Click;
+            btnUpdate.Click += btnUpdate_Click;
+            btnDelete.Click += btnDelete_Click;
+            cboFilterMovie.SelectedIndexChanged += FilterChanged;
+            cboFilterRoom.SelectedIndexChanged += FilterChanged;
+            dtpFilterDate.ValueChanged += FilterChanged;
         }
 
         private void FrmShowtimeAdmin_Load(object sender, EventArgs e)
         {
-            string[] movies = { "Phim A", "Phim B", "Phim C" };
-            string[] rooms = { "Phòng 1", "Phòng 2" };
-            cboMovie.Items.AddRange(movies);
-            cboFilterMovie.Items.AddRange(movies);
-            cboRoom.Items.AddRange(rooms);
-            cboFilterRoom.Items.AddRange(rooms);
-
-            dgvShowtimes.Rows.Add(1, "Phim A", "Phòng 1", "19:00 25/11/2026", "90.000 đ", 48, "Đang mở bán");
-            dgvShowtimes.Rows.Add(2, "Phim B", "Phòng 2", "20:30 25/11/2026", "90.000 đ", 40, "Đang mở bán");
-            dgvShowtimes.Rows.Add(3, "Phim C", "Phòng 1", "21:00 26/11/2026", "100.000 đ", 48, "Sắp mở bán");
-            dgvShowtimes.ClearSelection();
-
+            tsslEndpoint.Text = $"{_serverId} (Port {_port})";
+            lblMessage.Text = "";
             btnUpdate.Enabled = false;
             btnDelete.Enabled = false;
-            lblMessage.Text = "";
+
+            if (string.IsNullOrWhiteSpace(_sqlConnectionString))
+            {
+                tsslServer.Text = "Chế độ RAM (chưa có SQL Conn)";
+                btnAdd.Enabled = false;
+                LoadInMemoryReadOnly();
+                SetStatusMessage("Đang chạy RAM mode: hãy nhập SQL Conn ở cửa sổ Server chính để Thêm/Sửa/Xóa suất chiếu thật trong Database.", isError: true);
+                return;
+            }
+
+            _sqlRepo = new SqlBookingRepository(_sqlConnectionString);
+            tsslServer.Text = "Đã kết nối SQL Server";
+            LoadFromDatabase();
+        }
+
+        private void LoadInMemoryReadOnly()
+        {
+            InMemoryBookingRepository ramRepo = new InMemoryBookingRepository();
+            _movies = ramRepo.GetMovies();
+            _rooms = new List<RoomModel>
+            {
+                new RoomModel { RoomId = 1, RoomName = "Phòng 01", TotalSeats = 15 },
+                new RoomModel { RoomId = 2, RoomName = "Phòng 02", TotalSeats = 15 },
+                new RoomModel { RoomId = 3, RoomName = "Phòng IMAX", TotalSeats = 15 }
+            };
+
+            _allShowtimes = new List<ShowtimeAdminModel>();
+            foreach (MovieModel m in _movies)
+            {
+                foreach (ShowtimeModel s in ramRepo.GetShowtimes(m.MovieId))
+                {
+                    int free = ramRepo.GetSeats(s.ShowtimeId).Count(x => x.Status == SeatStatus.Available);
+                    _allShowtimes.Add(new ShowtimeAdminModel
+                    {
+                        ShowtimeId = s.ShowtimeId,
+                        MovieId = m.MovieId,
+                        MovieTitle = m.Title,
+                        RoomName = s.RoomName,
+                        StartTime = s.StartTime,
+                        TicketPrice = s.TicketPrice,
+                        FreeSeats = free,
+                        BusySeats = 15 - free
+                    });
+                }
+            }
+
+            BindComboBoxes();
+            ApplyFilterGrid();
+        }
+
+        private void LoadFromDatabase()
+        {
+            try
+            {
+                _movies = _sqlRepo.GetMovies();
+                _rooms = _sqlRepo.GetRooms();
+                _allShowtimes = _sqlRepo.GetShowtimesForAdmin();
+
+                BindComboBoxes();
+                ApplyFilterGrid();
+                btnAdd.Enabled = true;
+                SetStatusMessage($"Đã tải {_allShowtimes.Count} suất chiếu từ SQL Server.", isError: false);
+            }
+            catch (Exception ex)
+            {
+                tsslServer.Text = "Lỗi kết nối SQL Server";
+                btnAdd.Enabled = false;
+                SetStatusMessage("Không tải được dữ liệu SQL: " + ex.Message, isError: true);
+            }
+        }
+
+        private void BindComboBoxes()
+        {
+            _suppressFilters = true;
+            try
+            {
+                cboMovie.Items.Clear();
+                cboFilterMovie.Items.Clear();
+                cboFilterMovie.Items.Add(new FilterOption { Id = null, Text = "Tất cả phim" });
+                foreach (MovieModel m in _movies)
+                {
+                    var item = new FilterOption { Id = m.MovieId, Text = m.Title };
+                    cboMovie.Items.Add(item);
+                    cboFilterMovie.Items.Add(item);
+                }
+                cboFilterMovie.SelectedIndex = 0;
+
+                cboRoom.Items.Clear();
+                cboFilterRoom.Items.Clear();
+                cboFilterRoom.Items.Add(new FilterOption { Id = null, Text = "Tất cả phòng" });
+                foreach (RoomModel r in _rooms)
+                {
+                    var item = new FilterOption { Id = r.RoomId, Text = r.RoomName };
+                    cboRoom.Items.Add(item);
+                    cboFilterRoom.Items.Add(item);
+                }
+                cboFilterRoom.SelectedIndex = 0;
+            }
+            finally
+            {
+                _suppressFilters = false;
+            }
+        }
+
+        private void ApplyFilterGrid()
+        {
+            FilterOption movieFilter = cboFilterMovie.SelectedItem as FilterOption;
+            FilterOption roomFilter = cboFilterRoom.SelectedItem as FilterOption;
+            bool filterByDate = dtpFilterDate.Checked;
+            DateTime targetDate = dtpFilterDate.Value.Date;
+
+            IEnumerable<ShowtimeAdminModel> query = _allShowtimes;
+            if (movieFilter != null && movieFilter.Id.HasValue)
+                query = query.Where(s => s.MovieId == movieFilter.Id.Value);
+            if (roomFilter != null && roomFilter.Id.HasValue)
+                query = query.Where(s => s.RoomId == roomFilter.Id.Value || string.Equals(s.RoomName, roomFilter.Text, StringComparison.OrdinalIgnoreCase));
+            if (filterByDate)
+                query = query.Where(s => s.StartTime.Date == targetDate);
+
+            CultureInfo vi = new CultureInfo("vi-VN");
+            dgvShowtimes.Rows.Clear();
+            foreach (ShowtimeAdminModel s in query)
+            {
+                string status = s.StartTime <= DateTime.Now ? "Đã chiếu / Đóng" : "Đang mở bán";
+                int idx = dgvShowtimes.Rows.Add(
+                    s.ShowtimeId,
+                    s.MovieTitle,
+                    s.RoomName,
+                    s.StartTime.ToString("HH:mm dd/MM/yyyy"),
+                    s.TicketPrice.ToString("N0", vi) + " đ",
+                    s.FreeSeats,
+                    status);
+                dgvShowtimes.Rows[idx].Tag = s;
+            }
+
+            dgvShowtimes.ClearSelection();
+            btnUpdate.Enabled = false;
+            btnDelete.Enabled = false;
+        }
+
+        private void FilterChanged(object sender, EventArgs e)
+        {
+            if (_suppressFilters) return;
+            ApplyFilterGrid();
+        }
+
+        private void btnRefresh_Click(object sender, EventArgs e)
+        {
+            if (_sqlRepo != null) LoadFromDatabase();
+            else LoadInMemoryReadOnly();
         }
 
         private void dgvShowtimes_SelectionChanged(object sender, EventArgs e)
         {
             bool hasRow = dgvShowtimes.SelectedRows.Count > 0;
-            btnUpdate.Enabled = hasRow;
-            btnDelete.Enabled = hasRow;
+            bool canEdit = hasRow && _sqlRepo != null;
+            btnUpdate.Enabled = canEdit;
+            btnDelete.Enabled = canEdit;
+
+            if (!hasRow) return;
+            ShowtimeAdminModel selected = dgvShowtimes.SelectedRows[0].Tag as ShowtimeAdminModel;
+            if (selected == null) return;
+
+            SelectOptionById(cboMovie, selected.MovieId);
+            SelectOptionById(cboRoom, selected.RoomId);
+            dtpStartDate.Value = selected.StartTime.Date;
+            dtpStartTime.Value = selected.StartTime;
+            decimal price = Math.Max(nudPrice.Minimum, Math.Min(nudPrice.Maximum, selected.TicketPrice));
+            nudPrice.Value = price;
         }
 
-        private string ValidateInput()
+        private static void SelectOptionById(ComboBox box, int id)
         {
-            if (cboMovie.SelectedIndex < 0 || cboRoom.SelectedIndex < 0)
+            for (int i = 0; i < box.Items.Count; i++)
+            {
+                FilterOption opt = box.Items[i] as FilterOption;
+                if (opt != null && opt.Id == id)
+                {
+                    box.SelectedIndex = i;
+                    return;
+                }
+            }
+            box.SelectedIndex = -1;
+        }
+
+        private string ValidateInput(out FilterOption movieOpt, out FilterOption roomOpt, out DateTime startTime)
+        {
+            movieOpt = cboMovie.SelectedItem as FilterOption;
+            roomOpt = cboRoom.SelectedItem as FilterOption;
+            startTime = dtpStartDate.Value.Date + dtpStartTime.Value.TimeOfDay;
+
+            if (movieOpt == null || !movieOpt.Id.HasValue || roomOpt == null || !roomOpt.Id.HasValue)
                 return "Vui lòng chọn phim và phòng chiếu.";
 
-            DateTime start = dtpStartDate.Value.Date + dtpStartTime.Value.TimeOfDay;
-            if (start <= DateTime.Now)
+            if (startTime <= DateTime.Now)
                 return "Giờ chiếu phải sau thời điểm hiện tại.";
 
             if (nudPrice.Value <= 0)
@@ -57,23 +258,87 @@ namespace TicketBooking.Server
 
             return null;
         }
+
         private void btnAdd_Click(object sender, EventArgs e)
         {
-            string error = ValidateInput();
-            if (error != null)
+            if (_sqlRepo == null)
             {
-                lblMessage.ForeColor = Color.Firebrick;
-                lblMessage.Text = error;
+                SetStatusMessage("Chưa kết nối SQL Server.", isError: true);
                 return;
             }
 
-            DateTime start = dtpStartDate.Value.Date + dtpStartTime.Value.TimeOfDay;
-            var vi = new System.Globalization.CultureInfo("vi-VN");
-            dgvShowtimes.Rows.Add(dgvShowtimes.Rows.Count + 1, cboMovie.Text, cboRoom.Text,
-                start.ToString("HH:mm dd/MM/yyyy"), nudPrice.Value.ToString("N0", vi) + " đ", 48, "Đang mở bán");
+            FilterOption movieOpt;
+            FilterOption roomOpt;
+            DateTime start;
+            string error = ValidateInput(out movieOpt, out roomOpt, out start);
+            if (error != null)
+            {
+                SetStatusMessage(error, isError: true);
+                return;
+            }
 
-            lblMessage.ForeColor = Color.SeaGreen;
-            lblMessage.Text = "Đã thêm suất chiếu (dữ liệu mẫu, chưa lưu vào Server).";
+            int newId;
+            string dbError;
+            if (!_sqlRepo.AddShowtime(movieOpt.Id.Value, roomOpt.Id.Value, start, nudPrice.Value, out newId, out dbError))
+            {
+                SetStatusMessage(dbError ?? "Không thể thêm suất chiếu.", isError: true);
+                return;
+            }
+
+            LoadFromDatabase();
+            SetStatusMessage($"Đã thêm suất chiếu #{newId} (Trigger SQL đã tự tạo ghế cho phòng).", isError: false);
+        }
+
+        private void btnUpdate_Click(object sender, EventArgs e)
+        {
+            if (_sqlRepo == null || dgvShowtimes.SelectedRows.Count == 0) return;
+            ShowtimeAdminModel selected = dgvShowtimes.SelectedRows[0].Tag as ShowtimeAdminModel;
+            if (selected == null) return;
+
+            FilterOption movieOpt;
+            FilterOption roomOpt;
+            DateTime start;
+            string error = ValidateInput(out movieOpt, out roomOpt, out start);
+            if (error != null)
+            {
+                SetStatusMessage(error, isError: true);
+                return;
+            }
+
+            string dbError;
+            if (!_sqlRepo.UpdateShowtime(selected.ShowtimeId, movieOpt.Id.Value, roomOpt.Id.Value, start, nudPrice.Value, out dbError))
+            {
+                SetStatusMessage(dbError ?? "Không thể cập nhật suất chiếu.", isError: true);
+                return;
+            }
+
+            LoadFromDatabase();
+            SetStatusMessage($"Đã cập nhật suất chiếu #{selected.ShowtimeId}.", isError: false);
+        }
+
+        private void btnDelete_Click(object sender, EventArgs e)
+        {
+            if (_sqlRepo == null || dgvShowtimes.SelectedRows.Count == 0) return;
+            ShowtimeAdminModel selected = dgvShowtimes.SelectedRows[0].Tag as ShowtimeAdminModel;
+            if (selected == null) return;
+
+            DialogResult confirm = MessageBox.Show(
+                $"Bạn có chắc chắn muốn xóa suất chiếu #{selected.ShowtimeId} ({selected.MovieTitle} - {selected.StartTime:HH:mm dd/MM/yyyy})?",
+                "Xác nhận xóa",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+
+            if (confirm != DialogResult.Yes) return;
+
+            string dbError;
+            if (!_sqlRepo.DeleteShowtime(selected.ShowtimeId, out dbError))
+            {
+                SetStatusMessage(dbError ?? "Không thể xóa suất chiếu.", isError: true);
+                return;
+            }
+
+            LoadFromDatabase();
+            SetStatusMessage($"Đã xóa suất chiếu #{selected.ShowtimeId}.", isError: false);
         }
 
         private void btnClear_Click(object sender, EventArgs e)
@@ -81,10 +346,16 @@ namespace TicketBooking.Server
             cboMovie.SelectedIndex = -1;
             cboRoom.SelectedIndex = -1;
             dtpStartDate.Value = DateTime.Today;
-            dtpStartTime.Value = DateTime.Now;
+            dtpStartTime.Value = DateTime.Now.AddHours(1);
             nudPrice.Value = 90000;
             lblMessage.Text = "";
             dgvShowtimes.ClearSelection();
+        }
+
+        private void SetStatusMessage(string msg, bool isError)
+        {
+            lblMessage.ForeColor = isError ? Color.Salmon : Color.LightGreen;
+            lblMessage.Text = msg;
         }
     }
 }

@@ -16,15 +16,18 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../../TicketBooking.Shared/ProtocolModels.cs" Link="Production/ProtocolModels.cs" />
+    <Compile Include="../../TicketBooking.Shared/TlsValidationHelper.cs" Link="Production/TlsValidationHelper.cs" />
     <Compile Include="../../TicketBooking.Server/BookingService.cs" Link="Production/BookingService.cs" />
     <Compile Include="../../TicketBooking.Server/IBookingRepository.cs" Link="Production/IBookingRepository.cs" />
     <Compile Include="../../TicketBooking.Server/InMemoryBookingRepository.cs" Link="Production/InMemoryBookingRepository.cs" />
     <Compile Include="../../TicketBooking.Server/SqlBookingRepository.cs" Link="Production/SqlBookingRepository.cs" />
     <Compile Include="../../TicketBooking.Server/RequestHandler.cs" Link="Production/RequestHandler.cs" />
+    <Compile Include="../../TicketBooking.Server/AiChatService.cs" Link="Production/AiChatService.cs" />
     <Compile Include="../../TicketBooking.Server/ConnectionManager.cs" Link="Production/ConnectionManager.cs" />
     <Compile Include="../../TicketBooking.Server/TcpServer.cs" Link="Production/TcpServer.cs" />
     <Compile Include="../../TicketBooking.Server/PeerSyncManager.cs" Link="Production/PeerSyncManager.cs" />
     <Compile Include="../../TicketBooking.LoadBalancer/BackendNode.cs" Link="Production/BackendNode.cs" />
     <Compile Include="../../TicketBooking.LoadBalancer/TcpLoadBalancer.cs" Link="Production/TcpLoadBalancer.cs" />
+    <Compile Include="../../nhom4_Real-time booking and ticketing system/Network/ClientConnection.cs" Link="Production/ClientConnection.cs" />
   </ItemGroup>
 </Project>

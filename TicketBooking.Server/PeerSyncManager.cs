@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -24,11 +25,27 @@ namespace TicketBooking.Server
         private readonly string _serverId;
         private readonly List<PeerNode> _peers = new List<PeerNode>();
         private readonly Action<string> _log;
+        private readonly string _peerAuthToken;
+        private readonly SemaphoreSlim _syncOrderLock = new SemaphoreSlim(1, 1);
+        private readonly TlsValidationMode _tlsValidationMode;
+        private readonly List<string> _allowedThumbprints;
+        private readonly string _tlsTargetHost;
 
-        public PeerSyncManager(string serverId, IEnumerable<string> peerEndpoints, Action<string> logCallback)
+        public PeerSyncManager(
+            string serverId,
+            IEnumerable<string> peerEndpoints,
+            Action<string> logCallback,
+            string peerAuthToken = null,
+            TlsValidationMode tlsValidationMode = TlsValidationMode.AnyCertificate,
+            string allowedPeerThumbprintsCsv = null,
+            string tlsTargetHost = "localhost")
         {
             _serverId = serverId;
             _log = logCallback;
+            _peerAuthToken = peerAuthToken;
+            _tlsValidationMode = tlsValidationMode;
+            _allowedThumbprints = TlsValidationHelper.ParseThumbprints(allowedPeerThumbprintsCsv);
+            _tlsTargetHost = string.IsNullOrWhiteSpace(tlsTargetHost) ? null : tlsTargetHost.Trim();
 
             if (peerEndpoints != null)
             {
@@ -53,7 +70,7 @@ namespace TicketBooking.Server
 
         public async Task SyncSeatToPeersAsync(SeatUpdatedPayload payload)
         {
-            if (_peers.Count == 0) return;
+            if (_peers.Count == 0 || payload == null) return;
 
             ProtocolMessage syncMsg = ProtocolMessage.CreateResponse(
                 MessageTypes.SERVER_SYNC_SEAT,
@@ -63,11 +80,17 @@ namespace TicketBooking.Server
                 null,
                 _serverId
             );
+            syncMsg.PeerToken = _peerAuthToken;
             string json = JsonConvert.SerializeObject(syncMsg);
 
-            foreach (PeerNode peer in _peers)
+            await _syncOrderLock.WaitAsync();
+            try
             {
-                await SendToPeerAsync(peer, json, logError: true);
+                await Task.WhenAll(_peers.Select(peer => SendToPeerAsync(peer, json, logError: true)));
+            }
+            finally
+            {
+                _syncOrderLock.Release();
             }
         }
 
@@ -94,12 +117,10 @@ namespace TicketBooking.Server
                     null,
                     _serverId
                 );
+                hb.PeerToken = _peerAuthToken;
                 string json = JsonConvert.SerializeObject(hb);
 
-                foreach (PeerNode peer in _peers)
-                {
-                    await SendToPeerAsync(peer, json, logError: false);
-                }
+                await Task.WhenAll(_peers.Select(peer => SendToPeerAsync(peer, json, logError: false)));
             }
         }
 
@@ -112,20 +133,46 @@ namespace TicketBooking.Server
                     Task connectTask = client.ConnectAsync(peer.Host, peer.Port);
                     if (await Task.WhenAny(connectTask, Task.Delay(1500)) != connectTask)
                     {
+                        _ = connectTask.ContinueWith(t => { Exception ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
                         if (logError) _log($"[PEER_SYNC] Timeout khi đồng bộ sang Node {peer}.");
                         return;
                     }
                     await connectTask;
 
+                    string targetHost = _tlsTargetHost ?? peer.Host;
                     using (SslStream sslStream = new SslStream(
                         client.GetStream(),
                         false,
-                        (sender, cert, chain, errors) => true))
+                        (sender, cert, chain, errors) =>
+                            TlsValidationHelper.ValidateServerCertificate(
+                                cert,
+                                errors,
+                                _tlsValidationMode,
+                                _allowedThumbprints)))
                     {
-                        await sslStream.AuthenticateAsClientAsync("localhost", null, SslProtocols.Tls12, false);
-                        using (StreamWriter writer = new StreamWriter(sslStream, new UTF8Encoding(false)) { AutoFlush = true })
+                        Task authTask = sslStream.AuthenticateAsClientAsync(targetHost, null, SslProtocols.Tls12, false);
+                        if (await Task.WhenAny(authTask, Task.Delay(2000)) != authTask)
+                        {
+                            _ = authTask.ContinueWith(t => { Exception ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                            if (logError) _log($"[PEER_SYNC] Timeout bắt tay TLS với Node {peer}.");
+                            return;
+                        }
+                        await authTask;
+
+                        using (StreamWriter writer = new StreamWriter(sslStream, new UTF8Encoding(false), 1024, leaveOpen: true) { AutoFlush = true })
+                        using (StreamReader reader = new StreamReader(sslStream, new UTF8Encoding(false), false, 1024, leaveOpen: true))
                         {
                             await writer.WriteLineAsync(jsonLine);
+
+                            // Đọc ACK ngắn gọn nếu Server đích phản hồi để tránh IOException phía nhận
+                            try
+                            {
+                                Task<string> readTask = reader.ReadLineAsync();
+                                await Task.WhenAny(readTask, Task.Delay(300));
+                            }
+                            catch
+                            {
+                            }
                         }
                     }
                 }

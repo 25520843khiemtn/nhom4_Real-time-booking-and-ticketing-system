@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
 using TicketBooking.Shared;
 
@@ -10,16 +11,23 @@ namespace TicketBooking.Server
         private readonly BookingService _bookingService;
         private readonly string _serverId;
         private readonly Action<string> _log;
+        private readonly string _peerAuthToken;
         private readonly AiChatService _aiChatService = new AiChatService();
 
-        public RequestHandler(BookingService bookingService, string serverId, Action<string> logCallback)
+        public RequestHandler(BookingService bookingService, string serverId, Action<string> logCallback, string peerAuthToken = null)
         {
             _bookingService = bookingService;
             _serverId = serverId;
             _log = logCallback;
+            _peerAuthToken = peerAuthToken;
         }
 
         public string HandleRawMessage(string rawJson, ClientSession session)
+        {
+            return HandleRawMessageAsync(rawJson, session).GetAwaiter().GetResult();
+        }
+
+        public async Task<string> HandleRawMessageAsync(string rawJson, ClientSession session)
         {
             ProtocolMessage request;
             try
@@ -31,35 +39,98 @@ namespace TicketBooking.Server
                         "UNKNOWN", Guid.NewGuid().ToString(), ResponseStatus.ERROR,
                         new { Message = "Gói tin thiếu trường MessageType." }, null, _serverId));
                 }
+
+                if (string.IsNullOrWhiteSpace(request.RequestId))
+                {
+                    request.RequestId = Guid.NewGuid().ToString();
+                }
             }
             catch (JsonException ex)
             {
-                _log($"[{session.EndPoint}] Gửi JSON không hợp lệ: {ex.Message}");
+                _log($"[{session?.EndPoint}] Gửi JSON không hợp lệ: {ex.Message}");
                 return JsonConvert.SerializeObject(ProtocolMessage.CreateResponse(
                     "PARSE_ERROR", Guid.NewGuid().ToString(), ResponseStatus.ERROR,
                     new { Message = "Định dạng JSON không hợp lệ." }, null, _serverId));
             }
 
-            ProtocolMessage response = RouteRequest(request, session);
-            return JsonConvert.SerializeObject(response);
+            try
+            {
+                ProtocolMessage response = await RouteRequestAsync(request, session).ConfigureAwait(false);
+                return JsonConvert.SerializeObject(response);
+            }
+            catch (Exception ex) when (ex is JsonException || ex is ArgumentException || ex is InvalidCastException || ex is FormatException)
+            {
+                _log($"[{session?.EndPoint}] Payload không đúng định dạng cho lệnh {request.MessageType}: {ex.Message}");
+                return JsonConvert.SerializeObject(ProtocolMessage.CreateResponse(
+                    request.MessageType, request.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Dữ liệu yêu cầu không đúng định dạng." }, session?.UserId, _serverId));
+            }
+            catch (Exception ex)
+            {
+                _log($"[{session?.EndPoint}] Lỗi xử lý lệnh {request.MessageType}: {ex.Message}");
+                return JsonConvert.SerializeObject(ProtocolMessage.CreateResponse(
+                    request.MessageType, request.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Lỗi nội bộ Server khi xử lý yêu cầu." }, session?.UserId, _serverId));
+            }
         }
 
-        private ProtocolMessage RouteRequest(ProtocolMessage req, ClientSession session)
+        private bool IsAuthorizedPeer(ProtocolMessage req, ClientSession session)
         {
+            if (session != null && session.IsPeer) return true;
+            if (string.IsNullOrWhiteSpace(_peerAuthToken) || req == null) return false;
+            return string.Equals(req.PeerToken, _peerAuthToken, StringComparison.Ordinal);
+        }
+
+        private bool TryGetAuthenticatedUser(ProtocolMessage req, ClientSession session, string errorMessage, out string activeUser, out ProtocolMessage errorResponse)
+        {
+            activeUser = session != null ? session.UserId : null;
+            if (string.IsNullOrWhiteSpace(activeUser))
+            {
+                errorResponse = ProtocolMessage.CreateResponse(
+                    req.MessageType, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = errorMessage }, null, _serverId);
+                return false;
+            }
+
+            errorResponse = null;
+            return true;
+        }
+
+        private async Task<ProtocolMessage> RouteRequestAsync(ProtocolMessage req, ClientSession session)
+        {
+            string sessionUserId = session != null ? session.UserId : null;
+
             switch (req.MessageType)
             {
                 case MessageTypes.PING:
+                    if (session != null && req.Data != null && req.Data.Type == Newtonsoft.Json.Linq.JTokenType.Object && (bool?)req.Data["Probe"] == true)
+                    {
+                        session.IsProbe = true;
+                    }
                     return ProtocolMessage.CreateResponse(
                         MessageTypes.PING, req.RequestId, ResponseStatus.SUCCESS,
                         new { Message = "PONG", ServerId = _serverId, ServerTime = DateTime.Now },
-                        req.UserId, _serverId);
+                        sessionUserId, _serverId);
 
                 case MessageTypes.SERVER_HEARTBEAT:
+                    if (IsAuthorizedPeer(req, session) && session != null)
+                    {
+                        session.IsPeer = true;
+                    }
                     return ProtocolMessage.CreateResponse(
                         MessageTypes.SERVER_HEARTBEAT, req.RequestId, ResponseStatus.SUCCESS,
                         new { Alive = true, ServerId = _serverId }, null, _serverId);
 
                 case MessageTypes.SERVER_SYNC_SEAT:
+                    if (!IsAuthorizedPeer(req, session))
+                    {
+                        _log($"[{session?.EndPoint}] Từ chối yêu cầu SERVER_SYNC_SEAT chưa xác thực.");
+                        return ProtocolMessage.CreateResponse(
+                            MessageTypes.SERVER_SYNC_SEAT, req.RequestId, ResponseStatus.ERROR,
+                            new { Message = "Không có quyền đồng bộ liên Server." }, null, _serverId);
+                    }
+
+                    if (session != null) session.IsPeer = true;
                     SeatUpdatedPayload syncPayload = req.GetData<SeatUpdatedPayload>();
                     _bookingService.ApplyRemoteSeatSync(req.ServerId ?? "PeerNode", syncPayload);
                     return ProtocolMessage.CreateResponse(
@@ -75,27 +146,26 @@ namespace TicketBooking.Server
                 case MessageTypes.GET_MOVIES:
                     return ProtocolMessage.CreateResponse(
                         MessageTypes.GET_MOVIES, req.RequestId, ResponseStatus.SUCCESS,
-                        _bookingService.GetMovies(), session.UserId ?? req.UserId, _serverId);
+                        _bookingService.GetMovies(), sessionUserId, _serverId);
 
-                case "AI_CHAT":
-                    return HandleAiChat(req, session);
-
+                case MessageTypes.AI_CHAT:
+                    return await HandleAiChatAsync(req, session).ConfigureAwait(false);
 
                 case MessageTypes.GET_SHOWTIMES:
                     GetShowtimesPayload showReq = req.GetData<GetShowtimesPayload>();
                     if (showReq == null)
-                        return ProtocolMessage.CreateResponse(MessageTypes.GET_SHOWTIMES, req.RequestId, ResponseStatus.ERROR, new { Message = "Thiếu MovieId." }, null, _serverId);
+                        return ProtocolMessage.CreateResponse(MessageTypes.GET_SHOWTIMES, req.RequestId, ResponseStatus.ERROR, new { Message = "Thiếu MovieId." }, sessionUserId, _serverId);
                     return ProtocolMessage.CreateResponse(
                         MessageTypes.GET_SHOWTIMES, req.RequestId, ResponseStatus.SUCCESS,
-                        _bookingService.GetShowtimes(showReq.MovieId), session.UserId ?? req.UserId, _serverId);
+                        _bookingService.GetShowtimes(showReq.MovieId), sessionUserId, _serverId);
 
                 case MessageTypes.GET_SEATS:
                     GetSeatsPayload seatReq = req.GetData<GetSeatsPayload>();
                     if (seatReq == null)
-                        return ProtocolMessage.CreateResponse(MessageTypes.GET_SEATS, req.RequestId, ResponseStatus.ERROR, new { Message = "Thiếu ShowtimeId." }, null, _serverId);
+                        return ProtocolMessage.CreateResponse(MessageTypes.GET_SEATS, req.RequestId, ResponseStatus.ERROR, new { Message = "Thiếu ShowtimeId." }, sessionUserId, _serverId);
                     return ProtocolMessage.CreateResponse(
                         MessageTypes.GET_SEATS, req.RequestId, ResponseStatus.SUCCESS,
-                        _bookingService.GetSeats(seatReq.ShowtimeId), session.UserId ?? req.UserId, _serverId);
+                        _bookingService.GetSeats(seatReq.ShowtimeId), sessionUserId, _serverId);
 
                 case MessageTypes.HOLD_SEAT:
                     return HandleHoldSeat(req, session);
@@ -107,9 +177,10 @@ namespace TicketBooking.Server
                     return HandleBuyTicket(req, session);
 
                 case MessageTypes.GET_HISTORY:
-                    string historyUser = !string.IsNullOrWhiteSpace(session.UserId) ? session.UserId : req.UserId;
-                    if (string.IsNullOrWhiteSpace(historyUser))
-                        return ProtocolMessage.CreateResponse(MessageTypes.GET_HISTORY, req.RequestId, ResponseStatus.ERROR, new { Message = "Vui lòng đăng nhập." }, null, _serverId);
+                    string historyUser;
+                    ProtocolMessage historyErr;
+                    if (!TryGetAuthenticatedUser(req, session, "Vui lòng đăng nhập.", out historyUser, out historyErr))
+                        return historyErr;
                     return ProtocolMessage.CreateResponse(
                         MessageTypes.GET_HISTORY, req.RequestId, ResponseStatus.SUCCESS,
                         _bookingService.GetUserHistory(historyUser), historyUser, _serverId);
@@ -118,7 +189,7 @@ namespace TicketBooking.Server
                     return ProtocolMessage.CreateResponse(
                         req.MessageType, req.RequestId, ResponseStatus.ERROR,
                         new { Message = $"Lệnh không được hỗ trợ: {req.MessageType}" },
-                        session.UserId ?? req.UserId, _serverId);
+                        sessionUserId, _serverId);
             }
         }
 
@@ -136,17 +207,18 @@ namespace TicketBooking.Server
             }
 
             string validUserId;
-            if (!_bookingService.Login(login.Username, decodedPassword, out validUserId))
+            string username = login.Username.Trim();
+            if (!_bookingService.Login(username, decodedPassword, out validUserId))
             {
-                _log($"[{session.EndPoint}] Đăng nhập thất bại: '{login.Username}'.");
+                _log($"[{session?.EndPoint}] Đăng nhập thất bại: '{username}'.");
                 return ProtocolMessage.CreateResponse(MessageTypes.LOGIN, req.RequestId, ResponseStatus.ERROR, new { Message = "Sai tên đăng nhập hoặc mật khẩu." }, null, _serverId);
             }
 
-            session.UserId = validUserId;
-            _log($"[{session.EndPoint}] Đăng nhập thành công: User = {validUserId}");
+            if (session != null) session.UserId = validUserId;
+            _log($"[{session?.EndPoint}] Đăng nhập thành công: User = {validUserId} ({username})");
             return ProtocolMessage.CreateResponse(
                 MessageTypes.LOGIN, req.RequestId, ResponseStatus.SUCCESS,
-                new { Message = "Đăng nhập thành công.", UserId = validUserId, ServerId = _serverId },
+                new { Message = "Đăng nhập thành công.", UserId = validUserId, Username = username, ServerId = _serverId },
                 validUserId, _serverId);
         }
 
@@ -164,25 +236,27 @@ namespace TicketBooking.Server
             }
 
             string errorMsg;
-            if (!_bookingService.Register(reg.Username, decodedPassword, reg.FullName, out errorMsg))
+            string username = reg.Username.Trim();
+            if (!_bookingService.Register(username, decodedPassword, reg.FullName, out errorMsg))
                 return ProtocolMessage.CreateResponse(MessageTypes.REGISTER, req.RequestId, ResponseStatus.ERROR, new { Message = errorMsg }, null, _serverId);
 
-            _log($"[{session.EndPoint}] Đăng ký tài khoản mới thành công: User = {reg.Username}");
+            _log($"[{session?.EndPoint}] Đăng ký tài khoản mới thành công: User = {username}");
             return ProtocolMessage.CreateResponse(
                 MessageTypes.REGISTER, req.RequestId, ResponseStatus.SUCCESS,
-                new { Message = "Đăng ký tài khoản thành công.", Username = reg.Username },
-                reg.Username, _serverId);
+                new { Message = "Đăng ký tài khoản thành công.", Username = username },
+                null, _serverId);
         }
 
         private ProtocolMessage HandleHoldSeat(ProtocolMessage req, ClientSession session)
         {
-            string activeUser = !string.IsNullOrWhiteSpace(session.UserId) ? session.UserId : req.UserId;
-            if (string.IsNullOrWhiteSpace(activeUser))
-                return ProtocolMessage.CreateResponse(MessageTypes.HOLD_SEAT, req.RequestId, ResponseStatus.ERROR, new { Message = "Vui lòng đăng nhập trước khi giữ ghế." }, null, _serverId);
+            string activeUser;
+            ProtocolMessage authErr;
+            if (!TryGetAuthenticatedUser(req, session, "Vui lòng đăng nhập trước khi giữ ghế.", out activeUser, out authErr))
+                return authErr;
 
             SeatActionPayload payload = req.GetData<SeatActionPayload>();
             if (payload == null || string.IsNullOrWhiteSpace(payload.SeatId))
-                return ProtocolMessage.CreateResponse(MessageTypes.HOLD_SEAT, req.RequestId, ResponseStatus.ERROR, new { Message = "Thiếu thông tin suất chiếu hoặc mã ghế." }, null, _serverId);
+                return ProtocolMessage.CreateResponse(MessageTypes.HOLD_SEAT, req.RequestId, ResponseStatus.ERROR, new { Message = "Thiếu thông tin suất chiếu hoặc mã ghế." }, activeUser, _serverId);
 
             SeatModel updatedSeat;
             string message;
@@ -195,13 +269,14 @@ namespace TicketBooking.Server
 
         private ProtocolMessage HandleCancelHold(ProtocolMessage req, ClientSession session)
         {
-            string activeUser = !string.IsNullOrWhiteSpace(session.UserId) ? session.UserId : req.UserId;
-            if (string.IsNullOrWhiteSpace(activeUser))
-                return ProtocolMessage.CreateResponse(MessageTypes.CANCEL_HOLD, req.RequestId, ResponseStatus.ERROR, new { Message = "Vui lòng đăng nhập." }, null, _serverId);
+            string activeUser;
+            ProtocolMessage authErr;
+            if (!TryGetAuthenticatedUser(req, session, "Vui lòng đăng nhập.", out activeUser, out authErr))
+                return authErr;
 
             SeatActionPayload payload = req.GetData<SeatActionPayload>();
             if (payload == null || string.IsNullOrWhiteSpace(payload.SeatId))
-                return ProtocolMessage.CreateResponse(MessageTypes.CANCEL_HOLD, req.RequestId, ResponseStatus.ERROR, new { Message = "Thiếu thông tin suất chiếu hoặc mã ghế." }, null, _serverId);
+                return ProtocolMessage.CreateResponse(MessageTypes.CANCEL_HOLD, req.RequestId, ResponseStatus.ERROR, new { Message = "Thiếu thông tin suất chiếu hoặc mã ghế." }, activeUser, _serverId);
 
             SeatModel updatedSeat;
             string message;
@@ -214,13 +289,14 @@ namespace TicketBooking.Server
 
         private ProtocolMessage HandleBuyTicket(ProtocolMessage req, ClientSession session)
         {
-            string activeUser = !string.IsNullOrWhiteSpace(session.UserId) ? session.UserId : req.UserId;
-            if (string.IsNullOrWhiteSpace(activeUser))
-                return ProtocolMessage.CreateResponse(MessageTypes.BUY_TICKET, req.RequestId, ResponseStatus.ERROR, new { Message = "Vui lòng đăng nhập trước khi thanh toán." }, null, _serverId);
+            string activeUser;
+            ProtocolMessage authErr;
+            if (!TryGetAuthenticatedUser(req, session, "Vui lòng đăng nhập trước khi thanh toán.", out activeUser, out authErr))
+                return authErr;
 
             BuyTicketPayload payload = req.GetData<BuyTicketPayload>();
             if (payload == null)
-                return ProtocolMessage.CreateResponse(MessageTypes.BUY_TICKET, req.RequestId, ResponseStatus.ERROR, new { Message = "Dữ liệu thanh toán không hợp lệ." }, null, _serverId);
+                return ProtocolMessage.CreateResponse(MessageTypes.BUY_TICKET, req.RequestId, ResponseStatus.ERROR, new { Message = "Dữ liệu thanh toán không hợp lệ." }, activeUser, _serverId);
 
             List<string> targetSeats = new List<string>();
             if (payload.SeatIds != null && payload.SeatIds.Count > 0) targetSeats.AddRange(payload.SeatIds);
@@ -236,32 +312,32 @@ namespace TicketBooking.Server
                 new { Message = message, Transaction = transaction, Seats = soldSeats }, activeUser, _serverId);
         }
 
-        private class AiChatPayload
+        private async Task<ProtocolMessage> HandleAiChatAsync(ProtocolMessage req, ClientSession session)
         {
-            public string Prompt { get; set; }
-        }
+            string activeUser;
+            ProtocolMessage authErr;
+            if (!TryGetAuthenticatedUser(req, session, "Vui lòng đăng nhập trước khi sử dụng trợ lý AI.", out activeUser, out authErr))
+                return authErr;
 
-        private ProtocolMessage HandleAiChat(ProtocolMessage req, ClientSession session)
-        {
             AiChatPayload payload = req.GetData<AiChatPayload>();
             string prompt = payload != null ? payload.Prompt : string.Empty;
 
             if (string.IsNullOrWhiteSpace(prompt))
             {
                 return ProtocolMessage.CreateResponse(
-                    "AI_CHAT", req.RequestId, ResponseStatus.ERROR,
+                    MessageTypes.AI_CHAT, req.RequestId, ResponseStatus.ERROR,
                     new { Message = "Vui lòng nhập nội dung câu hỏi cho trợ lý AI." },
-                    session.UserId ?? req.UserId, _serverId);
+                    activeUser, _serverId);
             }
 
-            _log($"[{session.EndPoint}] Hỏi AI: {prompt}");
+            _log($"[{session?.EndPoint}] Hỏi AI: {prompt}");
             string movieContext = _bookingService.GetMovieContextForAi();
-            string reply = _aiChatService.AskAsync(prompt, movieContext).GetAwaiter().GetResult();
+            string reply = await _aiChatService.AskAsync(prompt, movieContext).ConfigureAwait(false);
 
             return ProtocolMessage.CreateResponse(
-                "AI_CHAT", req.RequestId, ResponseStatus.SUCCESS,
+                MessageTypes.AI_CHAT, req.RequestId, ResponseStatus.SUCCESS,
                 new { Reply = reply },
-                session.UserId ?? req.UserId, _serverId);
+                activeUser, _serverId);
         }
     }
 }

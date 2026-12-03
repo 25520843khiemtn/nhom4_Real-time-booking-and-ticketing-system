@@ -1,7 +1,15 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using Newtonsoft.Json;
 using TicketBooking.LoadBalancer;
+using TicketBooking.Server;
+using TicketBooking.Shared;
 using Xunit;
 
 namespace TransportTests;
@@ -82,6 +90,67 @@ public class LoadBalancerTests
             Assert.Equal(0, await client.GetStream().ReadAsync(new byte[1]).AsTask().WaitAsync(Loopback.Timeout));
         }
         finally { balancer.Stop(); }
+    }
+
+    [Fact]
+    public async Task Tls_ping_healthcheck_verifies_real_tls_server_without_tls_error_logs_or_client_count_leak()
+    {
+        using var rsa = RSA.Create(2048);
+        var req = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var generated = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddHours(1));
+        using var certificate = new X509Certificate2(generated.Export(X509ContentType.Pfx, "test-only"), "test-only", X509KeyStorageFlags.Exportable);
+
+        var certPath = Path.Combine(AppContext.BaseDirectory, $"lb-test-{Guid.NewGuid():N}.pfx");
+        File.WriteAllBytes(certPath, certificate.Export(X509ContentType.Pfx, "test-only"));
+
+        var server = new TcpServer();
+        var serverLogs = new ConcurrentQueue<string>();
+        var clientCounts = new ConcurrentQueue<int>();
+        server.OnLog += serverLogs.Enqueue;
+        server.OnClientCountChanged += clientCounts.Enqueue;
+
+        TcpLoadBalancer balancer = null;
+        try
+        {
+            server.Start("lb-tls-node", "127.0.0.1", 0, "", null, certPath, "test-only");
+            var node = new BackendNode("lb-tls-node", "127.0.0.1", Loopback.BoundPort(server));
+            balancer = new TcpLoadBalancer(0, new() { node }, healthCheckIntervalMs: 500, useTlsPingProbe: true);
+            balancer.Start();
+
+            await Task.Delay(300);
+            Assert.True(node.IsAlive);
+
+            using (var client = await Loopback.Connect(Loopback.BoundPort(balancer)))
+            using (var tls = new SslStream(client.GetStream(), false, (_, cert, _, _) =>
+                cert != null && cert.GetCertHashString() == certificate.GetCertHashString()))
+            {
+                await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = "localhost",
+                    EnabledSslProtocols = SslProtocols.Tls12,
+                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck
+                }).WaitAsync(Loopback.Timeout);
+
+                using var writer = new StreamWriter(tls, new UTF8Encoding(false), 1024, true) { AutoFlush = true };
+                using var reader = new StreamReader(tls, Encoding.UTF8, false, 1024, true);
+
+                var ping = ProtocolMessage.CreateResponse(MessageTypes.PING, "lb-ping-1", null, null);
+                await writer.WriteLineAsync(JsonConvert.SerializeObject(ping)).WaitAsync(Loopback.Timeout);
+                var pong = JsonConvert.DeserializeObject<ProtocolMessage>(await reader.ReadLineAsync().WaitAsync(Loopback.Timeout));
+                Assert.Equal("lb-ping-1", pong.RequestId);
+                Assert.Equal(ResponseStatus.SUCCESS, pong.Status);
+                Assert.Equal("lb-tls-node", pong.ServerId);
+            }
+
+            await Loopback.Until(() => node.ActiveConnections == 0 && clientCounts.LastOrDefault(-1) == 0);
+            Assert.DoesNotContain(serverLogs, l => l.Contains("Bắt tay TLS thất bại"));
+        }
+        finally
+        {
+            balancer?.Stop();
+            server.Stop();
+            if (File.Exists(certPath)) File.Delete(certPath);
+        }
     }
 
     private sealed class EchoBackend : IAsyncDisposable

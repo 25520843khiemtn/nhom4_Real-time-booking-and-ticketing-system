@@ -1,9 +1,11 @@
 ﻿using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -13,7 +15,8 @@ namespace TicketBooking.Server
     {
         private static readonly HttpClient _httpClient = new HttpClient();
         private readonly string _apiKey;
-        private const string ModelName = "gemini-3.1-flash-lite";
+        private readonly string _modelName;
+        private readonly string _keyFileName;
 
         static AiChatService()
         {
@@ -23,22 +26,56 @@ namespace TicketBooking.Server
 
         public AiChatService()
         {
+            _modelName = ReadConfigSetting("GeminiModel", "gemini-3.1-flash-lite");
+            _keyFileName = ReadConfigSetting("GeminiApiKeyFile", "gemini_key.txt");
             _apiKey = LoadApiKey();
         }
 
         private string LoadApiKey()
         {
-            string keyPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "gemini_key.txt");
+            string keyPath = Path.IsPathRooted(_keyFileName)
+                ? _keyFileName
+                : Path.Combine(AppDomain.CurrentDomain.BaseDirectory, _keyFileName);
             if (File.Exists(keyPath))
                 return File.ReadAllText(keyPath).Trim();
 
             return string.Empty;
         }
 
+        private static string ReadConfigSetting(string key, string fallback)
+        {
+            try
+            {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string[] candidates =
+                {
+                    Path.Combine(baseDir, "TicketBooking.Server.exe.config"),
+                    Path.Combine(baseDir, AppDomain.CurrentDomain.FriendlyName + ".config")
+                };
+
+                string configPath = candidates.FirstOrDefault(File.Exists);
+                if (!string.IsNullOrWhiteSpace(configPath))
+                {
+                    XDocument doc = XDocument.Load(configPath);
+                    XElement entry = doc
+                        .Descendants("appSettings")
+                        .Elements("add")
+                        .FirstOrDefault(e => string.Equals((string)e.Attribute("key"), key, StringComparison.OrdinalIgnoreCase));
+
+                    string value = entry != null ? (string)entry.Attribute("value") : null;
+                    if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
+                }
+            }
+            catch
+            {
+            }
+            return fallback;
+        }
+
         public async Task<string> AskAsync(string userPrompt, string movieContext)
         {
             if (string.IsNullOrWhiteSpace(_apiKey))
-                return "Server chưa có file gemini_key.txt trong thư mục bin\\Debug.";
+                return $"Server chưa có file {_keyFileName} trong thư mục chạy ({AppDomain.CurrentDomain.BaseDirectory}).";
 
             if (string.IsNullOrWhiteSpace(userPrompt))
                 return "Bạn muốn tìm phim thể loại gì, đi xem cùng ai hay tầm giá bao nhiêu để mình gợi ý nhé?";
@@ -73,25 +110,32 @@ namespace TicketBooking.Server
             };
 
             string url = string.Format(
-                "https://generativelanguage.googleapis.com/v1beta/models/{0}:generateContent?key={1}",
-                ModelName, _apiKey);
+                "https://generativelanguage.googleapis.com/v1beta/models/{0}:generateContent",
+                _modelName);
 
             string jsonBody = JsonConvert.SerializeObject(payload);
-            var content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
 
             try
             {
-                HttpResponseMessage response = await _httpClient.PostAsync(url, content);
-                string responseString = await response.Content.ReadAsStringAsync();
+                using (var request = new HttpRequestMessage(HttpMethod.Post, url))
+                {
+                    request.Headers.TryAddWithoutValidation("x-goog-api-key", _apiKey);
+                    request.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
 
-                if (!response.IsSuccessStatusCode)
-                    return "AI đang bận (HTTP " + (int)response.StatusCode + ").";
+                    using (HttpResponseMessage response = await _httpClient.SendAsync(request).ConfigureAwait(false))
+                    {
+                        string responseString = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
 
-                JObject json = JObject.Parse(responseString);
-                string reply = (string)json.SelectToken("candidates[0].content.parts[0].text");
-                return string.IsNullOrWhiteSpace(reply)
-                    ? "Mình chưa rõ ý bạn, bạn nói cụ thể thể loại phim muốn xem nhé!"
-                    : reply.Trim();
+                        if (!response.IsSuccessStatusCode)
+                            return "AI đang bận (HTTP " + (int)response.StatusCode + ").";
+
+                        JObject json = JObject.Parse(responseString);
+                        string reply = (string)json.SelectToken("candidates[0].content.parts[0].text");
+                        return string.IsNullOrWhiteSpace(reply)
+                            ? "Mình chưa rõ ý bạn, bạn nói cụ thể thể loại phim muốn xem nhé!"
+                            : reply.Trim();
+                    }
+                }
             }
             catch (Exception ex)
             {

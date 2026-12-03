@@ -16,16 +16,40 @@ namespace TicketBooking.Server
             _connectionString = connectionString;
         }
 
+        private static string NormalizeSeatId(string seatId)
+        {
+            return string.IsNullOrWhiteSpace(seatId) ? string.Empty : seatId.Trim().ToUpperInvariant();
+        }
+
+        private static void SafeRollback(SqlTransaction tx)
+        {
+            if (tx == null) return;
+            try
+            {
+                if (tx.Connection != null)
+                {
+                    tx.Rollback();
+                }
+            }
+            catch
+            {
+            }
+        }
+
         public bool ValidateLogin(string username, string plainPassword, out string userId)
         {
             userId = null;
+            if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(plainPassword))
+                return false;
+
+            string normalizedUsername = username.Trim();
             using (SqlConnection conn = new SqlConnection(_connectionString))
             {
                 conn.Open();
                 string sql = "SELECT UserId, PasswordHash FROM Users WHERE Username = @Username";
                 using (SqlCommand cmd = new SqlCommand(sql, conn))
                 {
-                    cmd.Parameters.AddWithValue("@Username", username);
+                    cmd.Parameters.AddWithValue("@Username", normalizedUsername);
                     using (SqlDataReader reader = cmd.ExecuteReader())
                     {
                         if (reader.Read())
@@ -47,6 +71,13 @@ namespace TicketBooking.Server
         public bool RegisterUser(string username, string plainPassword, string fullName, out string errorMessage)
         {
             errorMessage = null;
+            if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(plainPassword))
+            {
+                errorMessage = "Tên đăng nhập và mật khẩu không được để trống.";
+                return false;
+            }
+
+            string normalizedUsername = username.Trim();
             string passwordHash = BCrypt.Net.BCrypt.HashPassword(plainPassword);
             using (SqlConnection conn = new SqlConnection(_connectionString))
             {
@@ -54,7 +85,7 @@ namespace TicketBooking.Server
                 string checkSql = "SELECT COUNT(1) FROM Users WHERE Username = @Username";
                 using (SqlCommand checkCmd = new SqlCommand(checkSql, conn))
                 {
-                    checkCmd.Parameters.AddWithValue("@Username", username);
+                    checkCmd.Parameters.AddWithValue("@Username", normalizedUsername);
                     if ((int)checkCmd.ExecuteScalar() > 0)
                     {
                         errorMessage = "Tên đăng nhập đã tồn tại.";
@@ -63,12 +94,20 @@ namespace TicketBooking.Server
                 }
 
                 string insertSql = "INSERT INTO Users (Username, PasswordHash, FullName) VALUES (@Username, @PasswordHash, @FullName)";
-                using (SqlCommand cmd = new SqlCommand(insertSql, conn))
+                try
                 {
-                    cmd.Parameters.AddWithValue("@Username", username);
-                    cmd.Parameters.AddWithValue("@PasswordHash", passwordHash);
-                    cmd.Parameters.AddWithValue("@FullName", (object)fullName ?? DBNull.Value);
-                    cmd.ExecuteNonQuery();
+                    using (SqlCommand cmd = new SqlCommand(insertSql, conn))
+                    {
+                        cmd.Parameters.AddWithValue("@Username", normalizedUsername);
+                        cmd.Parameters.AddWithValue("@PasswordHash", passwordHash);
+                        cmd.Parameters.AddWithValue("@FullName", string.IsNullOrWhiteSpace(fullName) ? (object)DBNull.Value : fullName.Trim());
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+                catch (SqlException ex) when (ex.Number == 2627 || ex.Number == 2601)
+                {
+                    errorMessage = "Tên đăng nhập đã tồn tại.";
+                    return false;
                 }
             }
             return true;
@@ -165,7 +204,12 @@ namespace TicketBooking.Server
             using (SqlConnection conn = new SqlConnection(_connectionString))
             {
                 conn.Open();
-                string sql = "SELECT ShowtimeId, SeatId, Status, LockedBy, UnlockTime FROM SeatReservations WHERE ShowtimeId = @ShowtimeId";
+                string sql = @"SELECT ShowtimeId, SeatId, Status, LockedBy, UnlockTime,
+                                      CASE WHEN Status = 1 AND UnlockTime > GETDATE() THEN DATEDIFF(SECOND, GETDATE(), UnlockTime)
+                                           WHEN Status = 1 THEN 0
+                                           ELSE NULL END AS RemainingSec
+                               FROM SeatReservations
+                               WHERE ShowtimeId = @ShowtimeId";
                 using (SqlCommand cmd = new SqlCommand(sql, conn))
                 {
                     cmd.Parameters.AddWithValue("@ShowtimeId", showtimeId);
@@ -173,14 +217,7 @@ namespace TicketBooking.Server
                     {
                         while (r.Read())
                         {
-                            list.Add(new SeatModel
-                            {
-                                ShowtimeId = Convert.ToInt32(r["ShowtimeId"]),
-                                SeatId = r["SeatId"].ToString(),
-                                Status = (SeatStatus)Convert.ToInt32(r["Status"]),
-                                LockedBy = r["LockedBy"] == DBNull.Value ? null : r["LockedBy"].ToString(),
-                                UnlockTime = r["UnlockTime"] == DBNull.Value ? (DateTime?)null : Convert.ToDateTime(r["UnlockTime"])
-                            });
+                            list.Add(ReadSeatModel(r));
                         }
                     }
                 }
@@ -190,26 +227,27 @@ namespace TicketBooking.Server
 
         public SeatModel GetSeat(int showtimeId, string seatId)
         {
+            string normalizedSeatId = NormalizeSeatId(seatId);
+            if (string.IsNullOrEmpty(normalizedSeatId)) return null;
+
             using (SqlConnection conn = new SqlConnection(_connectionString))
             {
                 conn.Open();
-                string sql = "SELECT ShowtimeId, SeatId, Status, LockedBy, UnlockTime FROM SeatReservations WHERE ShowtimeId = @ShowtimeId AND SeatId = @SeatId";
+                string sql = @"SELECT ShowtimeId, SeatId, Status, LockedBy, UnlockTime,
+                                      CASE WHEN Status = 1 AND UnlockTime > GETDATE() THEN DATEDIFF(SECOND, GETDATE(), UnlockTime)
+                                           WHEN Status = 1 THEN 0
+                                           ELSE NULL END AS RemainingSec
+                               FROM SeatReservations
+                               WHERE ShowtimeId = @ShowtimeId AND SeatId = @SeatId";
                 using (SqlCommand cmd = new SqlCommand(sql, conn))
                 {
                     cmd.Parameters.AddWithValue("@ShowtimeId", showtimeId);
-                    cmd.Parameters.AddWithValue("@SeatId", seatId);
+                    cmd.Parameters.AddWithValue("@SeatId", normalizedSeatId);
                     using (SqlDataReader r = cmd.ExecuteReader())
                     {
                         if (r.Read())
                         {
-                            return new SeatModel
-                            {
-                                ShowtimeId = Convert.ToInt32(r["ShowtimeId"]),
-                                SeatId = r["SeatId"].ToString(),
-                                Status = (SeatStatus)Convert.ToInt32(r["Status"]),
-                                LockedBy = r["LockedBy"] == DBNull.Value ? null : r["LockedBy"].ToString(),
-                                UnlockTime = r["UnlockTime"] == DBNull.Value ? (DateTime?)null : Convert.ToDateTime(r["UnlockTime"])
-                            };
+                            return ReadSeatModel(r);
                         }
                     }
                 }
@@ -217,10 +255,29 @@ namespace TicketBooking.Server
             return null;
         }
 
+        private static SeatModel ReadSeatModel(SqlDataReader r)
+        {
+            return new SeatModel
+            {
+                ShowtimeId = Convert.ToInt32(r["ShowtimeId"]),
+                SeatId = r["SeatId"].ToString(),
+                Status = (SeatStatus)Convert.ToInt32(r["Status"]),
+                LockedBy = r["LockedBy"] == DBNull.Value ? null : r["LockedBy"].ToString(),
+                UnlockTime = r["UnlockTime"] == DBNull.Value ? (DateTime?)null : Convert.ToDateTime(r["UnlockTime"]),
+                RemainingSeconds = r["RemainingSec"] == DBNull.Value ? (double?)null : Math.Max(0, Convert.ToDouble(r["RemainingSec"]))
+            };
+        }
+
         public bool TryHoldSeat(string userId, int showtimeId, string seatId, int holdSeconds, out SeatModel resultSeat, out string errorMessage)
         {
             resultSeat = null;
             errorMessage = null;
+            string normalizedSeatId = NormalizeSeatId(seatId);
+            if (string.IsNullOrEmpty(normalizedSeatId))
+            {
+                errorMessage = "Mã ghế không hợp lệ.";
+                return false;
+            }
 
             using (SqlConnection conn = new SqlConnection(_connectionString))
             {
@@ -230,74 +287,78 @@ namespace TicketBooking.Server
                     try
                     {
                         // Khóa mức dòng UPDLOCK + ROWLOCK để Server 1 và Server 2 không bao giờ giữ trùng ghế
-                        string selectSql = @"SELECT Status, LockedBy, UnlockTime 
-                                             FROM SeatReservations WITH (UPDLOCK, ROWLOCK) 
+                        string selectSql = @"SELECT Status, LockedBy, UnlockTime, GETDATE() AS DbNow
+                                             FROM SeatReservations WITH (UPDLOCK, ROWLOCK)
                                              WHERE ShowtimeId = @ShowtimeId AND SeatId = @SeatId";
 
                         int status;
                         string lockedBy;
                         DateTime? unlockTime;
+                        DateTime dbNow;
 
                         using (SqlCommand cmd = new SqlCommand(selectSql, conn, tx))
                         {
                             cmd.Parameters.AddWithValue("@ShowtimeId", showtimeId);
-                            cmd.Parameters.AddWithValue("@SeatId", seatId);
+                            cmd.Parameters.AddWithValue("@SeatId", normalizedSeatId);
                             using (SqlDataReader r = cmd.ExecuteReader())
                             {
                                 if (!r.Read())
                                 {
-                                    tx.Rollback();
-                                    errorMessage = $"Không tìm thấy ghế {seatId}.";
+                                    SafeRollback(tx);
+                                    errorMessage = $"Không tìm thấy ghế {normalizedSeatId}.";
                                     return false;
                                 }
                                 status = Convert.ToInt32(r["Status"]);
                                 lockedBy = r["LockedBy"] == DBNull.Value ? null : r["LockedBy"].ToString();
                                 unlockTime = r["UnlockTime"] == DBNull.Value ? (DateTime?)null : Convert.ToDateTime(r["UnlockTime"]);
+                                dbNow = Convert.ToDateTime(r["DbNow"]);
                             }
                         }
 
                         if (status == (int)SeatStatus.Sold)
                         {
-                            tx.Rollback();
-                            errorMessage = $"Ghế {seatId} đã được bán.";
+                            SafeRollback(tx);
+                            errorMessage = $"Ghế {normalizedSeatId} đã được bán.";
                             return false;
                         }
 
-                        if (status == (int)SeatStatus.Held && unlockTime.HasValue && unlockTime.Value > DateTime.Now)
+                        if (status == (int)SeatStatus.Held && unlockTime.HasValue && unlockTime.Value > dbNow)
                         {
-                            tx.Rollback();
-                            errorMessage = lockedBy == userId ? $"Bạn đang giữ ghế {seatId} rồi." : $"Ghế {seatId} đang được người khác giữ.";
+                            SafeRollback(tx);
+                            errorMessage = lockedBy == userId ? $"Bạn đang giữ ghế {normalizedSeatId} rồi." : $"Ghế {normalizedSeatId} đang được người khác giữ.";
                             return false;
                         }
 
-                        DateTime newUnlock = DateTime.Now.AddSeconds(holdSeconds);
-                        string updateSql = @"UPDATE SeatReservations 
-                                             SET Status = @Status, LockedBy = @LockedBy, UnlockTime = @UnlockTime 
+                        DateTime newUnlock;
+                        string updateSql = @"UPDATE SeatReservations
+                                             SET Status = @Status, LockedBy = @LockedBy, UnlockTime = DATEADD(SECOND, @HoldSeconds, GETDATE())
+                                             OUTPUT INSERTED.UnlockTime
                                              WHERE ShowtimeId = @ShowtimeId AND SeatId = @SeatId";
                         using (SqlCommand upCmd = new SqlCommand(updateSql, conn, tx))
                         {
                             upCmd.Parameters.AddWithValue("@Status", (int)SeatStatus.Held);
                             upCmd.Parameters.AddWithValue("@LockedBy", userId);
-                            upCmd.Parameters.AddWithValue("@UnlockTime", newUnlock);
+                            upCmd.Parameters.AddWithValue("@HoldSeconds", holdSeconds);
                             upCmd.Parameters.AddWithValue("@ShowtimeId", showtimeId);
-                            upCmd.Parameters.AddWithValue("@SeatId", seatId);
-                            upCmd.ExecuteNonQuery();
+                            upCmd.Parameters.AddWithValue("@SeatId", normalizedSeatId);
+                            newUnlock = Convert.ToDateTime(upCmd.ExecuteScalar());
                         }
 
                         tx.Commit();
                         resultSeat = new SeatModel
                         {
                             ShowtimeId = showtimeId,
-                            SeatId = seatId.ToUpper(),
+                            SeatId = normalizedSeatId,
                             Status = SeatStatus.Held,
                             LockedBy = userId,
-                            UnlockTime = newUnlock
+                            UnlockTime = newUnlock,
+                            RemainingSeconds = Math.Max(0, holdSeconds)
                         };
                         return true;
                     }
                     catch (Exception ex)
                     {
-                        tx.Rollback();
+                        SafeRollback(tx);
                         errorMessage = "Lỗi SQL khi giữ ghế: " + ex.Message;
                         return false;
                     }
@@ -309,6 +370,12 @@ namespace TicketBooking.Server
         {
             resultSeat = null;
             errorMessage = null;
+            string normalizedSeatId = NormalizeSeatId(seatId);
+            if (string.IsNullOrEmpty(normalizedSeatId))
+            {
+                errorMessage = "Mã ghế không hợp lệ.";
+                return false;
+            }
 
             using (SqlConnection conn = new SqlConnection(_connectionString))
             {
@@ -319,12 +386,12 @@ namespace TicketBooking.Server
                 using (SqlCommand cmd = new SqlCommand(sql, conn))
                 {
                     cmd.Parameters.AddWithValue("@ShowtimeId", showtimeId);
-                    cmd.Parameters.AddWithValue("@SeatId", seatId);
+                    cmd.Parameters.AddWithValue("@SeatId", normalizedSeatId);
                     cmd.Parameters.AddWithValue("@UserId", userId);
                     int rows = cmd.ExecuteNonQuery();
                     if (rows == 0)
                     {
-                        errorMessage = $"Không thể hủy giữ ghế {seatId} (ghế không ở trạng thái giữ bởi bạn).";
+                        errorMessage = $"Không thể hủy giữ ghế {normalizedSeatId} (ghế không ở trạng thái giữ bởi bạn).";
                         return false;
                     }
                 }
@@ -333,10 +400,11 @@ namespace TicketBooking.Server
             resultSeat = new SeatModel
             {
                 ShowtimeId = showtimeId,
-                SeatId = seatId.ToUpper(),
+                SeatId = normalizedSeatId,
                 Status = SeatStatus.Available,
                 LockedBy = null,
-                UnlockTime = null
+                UnlockTime = null,
+                RemainingSeconds = null
             };
             return true;
         }
@@ -404,6 +472,13 @@ namespace TicketBooking.Server
             transaction = null;
             errorMessage = null;
 
+            List<string> normalizedSeatIds = BookingService.NormalizeDistinctSeatIds(seatIds);
+            if (normalizedSeatIds.Count == 0)
+            {
+                errorMessage = "Danh sách ghế thanh toán đang trống.";
+                return false;
+            }
+
             using (SqlConnection conn = new SqlConnection(_connectionString))
             {
                 conn.Open();
@@ -411,10 +486,10 @@ namespace TicketBooking.Server
                 {
                     try
                     {
-                        foreach (string seatId in seatIds)
+                        foreach (string seatId in normalizedSeatIds)
                         {
-                            string lockSql = @"SELECT Status, LockedBy, UnlockTime 
-                                               FROM SeatReservations WITH (UPDLOCK, ROWLOCK) 
+                            string lockSql = @"SELECT Status, LockedBy, UnlockTime, GETDATE() AS DbNow
+                                               FROM SeatReservations WITH (UPDLOCK, ROWLOCK)
                                                WHERE ShowtimeId = @ShowtimeId AND SeatId = @SeatId";
                             using (SqlCommand cmd = new SqlCommand(lockSql, conn, tx))
                             {
@@ -424,17 +499,18 @@ namespace TicketBooking.Server
                                 {
                                     if (!r.Read())
                                     {
-                                        tx.Rollback();
+                                        SafeRollback(tx);
                                         errorMessage = $"Ghế {seatId} không tồn tại.";
                                         return false;
                                     }
                                     int status = Convert.ToInt32(r["Status"]);
                                     string lockedBy = r["LockedBy"] == DBNull.Value ? null : r["LockedBy"].ToString();
                                     DateTime? unlockTime = r["UnlockTime"] == DBNull.Value ? (DateTime?)null : Convert.ToDateTime(r["UnlockTime"]);
+                                    DateTime dbNow = Convert.ToDateTime(r["DbNow"]);
 
-                                    if (status != (int)SeatStatus.Held || lockedBy != userId || !unlockTime.HasValue || unlockTime.Value <= DateTime.Now)
+                                    if (status != (int)SeatStatus.Held || lockedBy != userId || !unlockTime.HasValue || unlockTime.Value <= dbNow)
                                     {
-                                        tx.Rollback();
+                                        SafeRollback(tx);
                                         errorMessage = $"Ghế {seatId} không hợp lệ hoặc đã hết hạn giữ 5 phút.";
                                         return false;
                                     }
@@ -442,19 +518,23 @@ namespace TicketBooking.Server
                             }
                         }
 
-                        decimal totalPrice = unitPrice * seatIds.Count;
-                        DateTime buyTime = DateTime.Now;
-                        string insertTxSql = @"INSERT INTO Transactions (UserId, ShowtimeId, BuyTime, TotalPrice) 
-                                               OUTPUT INSERTED.TransactionId 
-                                               VALUES (@UserId, @ShowtimeId, @BuyTime, @TotalPrice)";
+                        decimal totalPrice = unitPrice * normalizedSeatIds.Count;
+                        DateTime buyTime;
+                        string insertTxSql = @"INSERT INTO Transactions (UserId, ShowtimeId, BuyTime, TotalPrice)
+                                               OUTPUT INSERTED.TransactionId, INSERTED.BuyTime
+                                               VALUES (@UserId, @ShowtimeId, GETDATE(), @TotalPrice)";
                         int txId;
                         using (SqlCommand txCmd = new SqlCommand(insertTxSql, conn, tx))
                         {
                             txCmd.Parameters.AddWithValue("@UserId", userId);
                             txCmd.Parameters.AddWithValue("@ShowtimeId", showtimeId);
-                            txCmd.Parameters.AddWithValue("@BuyTime", buyTime);
                             txCmd.Parameters.AddWithValue("@TotalPrice", totalPrice);
-                            txId = Convert.ToInt32(txCmd.ExecuteScalar());
+                            using (SqlDataReader r = txCmd.ExecuteReader())
+                            {
+                                r.Read();
+                                txId = Convert.ToInt32(r["TransactionId"]);
+                                buyTime = Convert.ToDateTime(r["BuyTime"]);
+                            }
                         }
 
                         TransactionModel createdTx = new TransactionModel
@@ -466,7 +546,7 @@ namespace TicketBooking.Server
                             TotalPrice = totalPrice
                         };
 
-                        foreach (string seatId in seatIds)
+                        foreach (string seatId in normalizedSeatIds)
                         {
                             string updateSeatSql = @"UPDATE SeatReservations 
                                                      SET Status = 2, LockedBy = @UserId, UnlockTime = NULL 
@@ -504,7 +584,7 @@ namespace TicketBooking.Server
                     }
                     catch (Exception ex)
                     {
-                        tx.Rollback();
+                        SafeRollback(tx);
                         errorMessage = "Giao dịch thất bại (đã Rollback): " + ex.Message;
                         return false;
                     }
@@ -515,10 +595,20 @@ namespace TicketBooking.Server
         public List<TransactionModel> GetUserTransactions(string userId)
         {
             List<TransactionModel> list = new List<TransactionModel>();
+            Dictionary<int, TransactionModel> map = new Dictionary<int, TransactionModel>();
             using (SqlConnection conn = new SqlConnection(_connectionString))
             {
                 conn.Open();
-                string sql = "SELECT TransactionId, UserId, ShowtimeId, BuyTime, TotalPrice FROM Transactions WHERE UserId = @UserId ORDER BY BuyTime DESC";
+                string sql = @"SELECT t.TransactionId, t.UserId, t.ShowtimeId, t.BuyTime, t.TotalPrice,
+                                      m.Title AS MovieTitle, r.RoomName, st.StartTime,
+                                      d.DetailId, d.SeatId, d.UnitPrice
+                               FROM Transactions t
+                               LEFT JOIN Showtimes st ON t.ShowtimeId = st.ShowtimeId
+                               LEFT JOIN Movies m ON st.MovieId = m.MovieId
+                               LEFT JOIN Rooms r ON st.RoomId = r.RoomId
+                               LEFT JOIN TransactionDetails d ON t.TransactionId = d.TransactionId
+                               WHERE t.UserId = @UserId
+                               ORDER BY t.BuyTime DESC, t.TransactionId DESC, d.DetailId ASC";
                 using (SqlCommand cmd = new SqlCommand(sql, conn))
                 {
                     cmd.Parameters.AddWithValue("@UserId", userId);
@@ -526,19 +616,45 @@ namespace TicketBooking.Server
                     {
                         while (r.Read())
                         {
-                            list.Add(new TransactionModel
+                            int txId = Convert.ToInt32(r["TransactionId"]);
+                            TransactionModel txModel;
+                            if (!map.TryGetValue(txId, out txModel))
                             {
-                                TransactionId = Convert.ToInt32(r["TransactionId"]),
-                                UserId = r["UserId"].ToString(),
-                                ShowtimeId = Convert.ToInt32(r["ShowtimeId"]),
-                                BuyTime = Convert.ToDateTime(r["BuyTime"]),
-                                TotalPrice = Convert.ToDecimal(r["TotalPrice"])
-                            });
+                                txModel = new TransactionModel
+                                {
+                                    TransactionId = txId,
+                                    UserId = r["UserId"].ToString(),
+                                    ShowtimeId = Convert.ToInt32(r["ShowtimeId"]),
+                                    BuyTime = Convert.ToDateTime(r["BuyTime"]),
+                                    TotalPrice = Convert.ToDecimal(r["TotalPrice"]),
+                                    MovieTitle = r["MovieTitle"] == DBNull.Value ? null : r["MovieTitle"].ToString(),
+                                    RoomName = r["RoomName"] == DBNull.Value ? null : r["RoomName"].ToString(),
+                                    StartTime = r["StartTime"] == DBNull.Value ? (DateTime?)null : Convert.ToDateTime(r["StartTime"])
+                                };
+                                map[txId] = txModel;
+                                list.Add(txModel);
+                            }
+
+                            if (r["DetailId"] != DBNull.Value)
+                            {
+                                txModel.Details.Add(new TransactionDetailModel
+                                {
+                                    DetailId = Convert.ToInt32(r["DetailId"]),
+                                    TransactionId = txId,
+                                    SeatId = r["SeatId"].ToString(),
+                                    UnitPrice = Convert.ToDecimal(r["UnitPrice"])
+                                });
+                            }
                         }
                     }
                 }
             }
             return list;
+        }
+
+        public void ApplyRemoteSeatSync(SeatModel seat)
+        {
+            // SQL Server dùng chung là nguồn chân lý tập trung, không ghi đè lại DB khi nhận sự kiện sync.
         }
         public string GetMovieContextForAi()
         {
@@ -585,5 +701,291 @@ namespace TicketBooking.Server
             }
             return sb.ToString();
         }
+
+        public List<RoomModel> GetRooms()
+        {
+            List<RoomModel> list = new List<RoomModel>();
+            using (SqlConnection conn = new SqlConnection(_connectionString))
+            {
+                conn.Open();
+                string sql = "SELECT RoomId, RoomName, TotalSeats FROM Rooms ORDER BY RoomId";
+                using (SqlCommand cmd = new SqlCommand(sql, conn))
+                using (SqlDataReader r = cmd.ExecuteReader())
+                {
+                    while (r.Read())
+                    {
+                        list.Add(new RoomModel
+                        {
+                            RoomId = Convert.ToInt32(r["RoomId"]),
+                            RoomName = r["RoomName"].ToString(),
+                            TotalSeats = Convert.ToInt32(r["TotalSeats"])
+                        });
+                    }
+                }
+            }
+            return list;
+        }
+
+        public List<ShowtimeAdminModel> GetShowtimesForAdmin()
+        {
+            List<ShowtimeAdminModel> list = new List<ShowtimeAdminModel>();
+            using (SqlConnection conn = new SqlConnection(_connectionString))
+            {
+                conn.Open();
+                string sql = @"
+                    SELECT st.ShowtimeId, st.MovieId, m.Title AS MovieTitle, st.RoomId, r.RoomName,
+                           st.StartTime, st.TicketPrice,
+                           COUNT(CASE WHEN sr.Status = 0 THEN 1 END) AS FreeSeats,
+                           COUNT(CASE WHEN sr.Status > 0 THEN 1 END) AS BusySeats
+                    FROM Showtimes st
+                    JOIN Movies m ON st.MovieId = m.MovieId
+                    JOIN Rooms r ON st.RoomId = r.RoomId
+                    LEFT JOIN SeatReservations sr ON st.ShowtimeId = sr.ShowtimeId
+                    GROUP BY st.ShowtimeId, st.MovieId, m.Title, st.RoomId, r.RoomName, st.StartTime, st.TicketPrice
+                    ORDER BY st.StartTime DESC, st.ShowtimeId DESC";
+                using (SqlCommand cmd = new SqlCommand(sql, conn))
+                using (SqlDataReader r = cmd.ExecuteReader())
+                {
+                    while (r.Read())
+                    {
+                        list.Add(new ShowtimeAdminModel
+                        {
+                            ShowtimeId = Convert.ToInt32(r["ShowtimeId"]),
+                            MovieId = Convert.ToInt32(r["MovieId"]),
+                            MovieTitle = r["MovieTitle"].ToString(),
+                            RoomId = Convert.ToInt32(r["RoomId"]),
+                            RoomName = r["RoomName"].ToString(),
+                            StartTime = Convert.ToDateTime(r["StartTime"]),
+                            TicketPrice = Convert.ToDecimal(r["TicketPrice"]),
+                            FreeSeats = Convert.ToInt32(r["FreeSeats"]),
+                            BusySeats = Convert.ToInt32(r["BusySeats"])
+                        });
+                    }
+                }
+            }
+            return list;
+        }
+
+        public bool AddShowtime(int movieId, int roomId, DateTime startTime, decimal ticketPrice, out int newShowtimeId, out string errorMessage)
+        {
+            newShowtimeId = 0;
+            errorMessage = null;
+
+            try
+            {
+                using (SqlConnection conn = new SqlConnection(_connectionString))
+                {
+                    conn.Open();
+                    string conflictSql = "SELECT COUNT(1) FROM Showtimes WHERE RoomId = @RoomId AND ABS(DATEDIFF(MINUTE, StartTime, @StartTime)) < 30";
+                    using (SqlCommand checkCmd = new SqlCommand(conflictSql, conn))
+                    {
+                        checkCmd.Parameters.AddWithValue("@RoomId", roomId);
+                        checkCmd.Parameters.AddWithValue("@StartTime", startTime);
+                        if ((int)checkCmd.ExecuteScalar() > 0)
+                        {
+                            errorMessage = "Phòng này đã có suất chiếu sát giờ trong vòng 30 phút.";
+                            return false;
+                        }
+                    }
+
+                    // Dùng SCOPE_IDENTITY() thay cho OUTPUT INSERTED vì bảng Showtimes có trigger AFTER INSERT
+                    string insertSql = @"INSERT INTO Showtimes (MovieId, RoomId, StartTime, TicketPrice)
+                                         VALUES (@MovieId, @RoomId, @StartTime, @TicketPrice);
+                                         SELECT CAST(SCOPE_IDENTITY() AS INT);";
+                    using (SqlCommand cmd = new SqlCommand(insertSql, conn))
+                    {
+                        cmd.Parameters.AddWithValue("@MovieId", movieId);
+                        cmd.Parameters.AddWithValue("@RoomId", roomId);
+                        cmd.Parameters.AddWithValue("@StartTime", startTime);
+                        cmd.Parameters.AddWithValue("@TicketPrice", ticketPrice);
+                        object scalar = cmd.ExecuteScalar();
+                        newShowtimeId = scalar != null && scalar != DBNull.Value ? Convert.ToInt32(scalar) : 0;
+                    }
+                }
+                return newShowtimeId > 0;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = "Lỗi SQL khi thêm suất chiếu: " + ex.Message;
+                return false;
+            }
+        }
+
+        public bool UpdateShowtime(int showtimeId, int movieId, int roomId, DateTime startTime, decimal ticketPrice, out string errorMessage)
+        {
+            errorMessage = null;
+            using (SqlConnection conn = new SqlConnection(_connectionString))
+            {
+                conn.Open();
+                using (SqlTransaction tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+                {
+                    try
+                    {
+                        int currentMovieId;
+                        int currentRoomId;
+                        string selectSql = "SELECT MovieId, RoomId FROM Showtimes WITH (UPDLOCK, ROWLOCK) WHERE ShowtimeId = @ShowtimeId";
+                        using (SqlCommand selCmd = new SqlCommand(selectSql, conn, tx))
+                        {
+                            selCmd.Parameters.AddWithValue("@ShowtimeId", showtimeId);
+                            using (SqlDataReader r = selCmd.ExecuteReader())
+                            {
+                                if (!r.Read())
+                                {
+                                    SafeRollback(tx);
+                                    errorMessage = "Suất chiếu không còn tồn tại.";
+                                    return false;
+                                }
+                                currentMovieId = Convert.ToInt32(r["MovieId"]);
+                                currentRoomId = Convert.ToInt32(r["RoomId"]);
+                            }
+                        }
+
+                        string busySql = @"SELECT COUNT(1) FROM SeatReservations WHERE ShowtimeId = @ShowtimeId AND Status > 0";
+                        int busyCount;
+                        using (SqlCommand busyCmd = new SqlCommand(busySql, conn, tx))
+                        {
+                            busyCmd.Parameters.AddWithValue("@ShowtimeId", showtimeId);
+                            busyCount = (int)busyCmd.ExecuteScalar();
+                        }
+
+                        if (busyCount > 0 && (movieId != currentMovieId || roomId != currentRoomId))
+                        {
+                            SafeRollback(tx);
+                            errorMessage = "Suất chiếu đã có ghế được giữ/bán, không thể đổi Phim hoặc Phòng.";
+                            return false;
+                        }
+
+                        string conflictSql = "SELECT COUNT(1) FROM Showtimes WHERE RoomId = @RoomId AND ShowtimeId <> @ShowtimeId AND ABS(DATEDIFF(MINUTE, StartTime, @StartTime)) < 30";
+                        using (SqlCommand conflictCmd = new SqlCommand(conflictSql, conn, tx))
+                        {
+                            conflictCmd.Parameters.AddWithValue("@RoomId", roomId);
+                            conflictCmd.Parameters.AddWithValue("@ShowtimeId", showtimeId);
+                            conflictCmd.Parameters.AddWithValue("@StartTime", startTime);
+                            if ((int)conflictCmd.ExecuteScalar() > 0)
+                            {
+                                SafeRollback(tx);
+                                errorMessage = "Phòng này đã có suất chiếu khác sát giờ trong vòng 30 phút.";
+                                return false;
+                            }
+                        }
+
+                        string updateSql = @"UPDATE Showtimes
+                                             SET MovieId = @MovieId, RoomId = @RoomId, StartTime = @StartTime, TicketPrice = @TicketPrice
+                                             WHERE ShowtimeId = @ShowtimeId";
+                        using (SqlCommand upCmd = new SqlCommand(updateSql, conn, tx))
+                        {
+                            upCmd.Parameters.AddWithValue("@MovieId", movieId);
+                            upCmd.Parameters.AddWithValue("@RoomId", roomId);
+                            upCmd.Parameters.AddWithValue("@StartTime", startTime);
+                            upCmd.Parameters.AddWithValue("@TicketPrice", ticketPrice);
+                            upCmd.Parameters.AddWithValue("@ShowtimeId", showtimeId);
+                            upCmd.ExecuteNonQuery();
+                        }
+
+                        if (roomId != currentRoomId)
+                        {
+                            using (SqlCommand delSeats = new SqlCommand("DELETE FROM SeatReservations WHERE ShowtimeId = @ShowtimeId", conn, tx))
+                            {
+                                delSeats.Parameters.AddWithValue("@ShowtimeId", showtimeId);
+                                delSeats.ExecuteNonQuery();
+                            }
+
+                            string initSeats = @"INSERT INTO SeatReservations (ShowtimeId, SeatId, Status, LockedBy, UnlockTime)
+                                                 SELECT @ShowtimeId, SeatId, 0, NULL, NULL FROM Seats WHERE RoomId = @RoomId";
+                            using (SqlCommand insSeats = new SqlCommand(initSeats, conn, tx))
+                            {
+                                insSeats.Parameters.AddWithValue("@ShowtimeId", showtimeId);
+                                insSeats.Parameters.AddWithValue("@RoomId", roomId);
+                                insSeats.ExecuteNonQuery();
+                            }
+                        }
+
+                        tx.Commit();
+                        return true;
+                    }
+                    catch (Exception ex)
+                    {
+                        SafeRollback(tx);
+                        errorMessage = "Lỗi SQL khi cập nhật suất chiếu: " + ex.Message;
+                        return false;
+                    }
+                }
+            }
+        }
+
+        public bool DeleteShowtime(int showtimeId, out string errorMessage)
+        {
+            errorMessage = null;
+            using (SqlConnection conn = new SqlConnection(_connectionString))
+            {
+                conn.Open();
+                using (SqlTransaction tx = conn.BeginTransaction(IsolationLevel.ReadCommitted))
+                {
+                    try
+                    {
+                        string busySql = @"SELECT 
+                                            (SELECT COUNT(1) FROM SeatReservations WITH (UPDLOCK, ROWLOCK) WHERE ShowtimeId = @ShowtimeId AND Status > 0) +
+                                            (SELECT COUNT(1) FROM Transactions WHERE ShowtimeId = @ShowtimeId)";
+                        using (SqlCommand checkCmd = new SqlCommand(busySql, conn, tx))
+                        {
+                            checkCmd.Parameters.AddWithValue("@ShowtimeId", showtimeId);
+                            if ((int)checkCmd.ExecuteScalar() > 0)
+                            {
+                                SafeRollback(tx);
+                                errorMessage = "Không thể xóa suất chiếu đã có giao dịch hoặc có ghế đang giữ/đã bán.";
+                                return false;
+                            }
+                        }
+
+                        using (SqlCommand delSeats = new SqlCommand("DELETE FROM SeatReservations WHERE ShowtimeId = @ShowtimeId", conn, tx))
+                        {
+                            delSeats.Parameters.AddWithValue("@ShowtimeId", showtimeId);
+                            delSeats.ExecuteNonQuery();
+                        }
+
+                        using (SqlCommand delShow = new SqlCommand("DELETE FROM Showtimes WHERE ShowtimeId = @ShowtimeId", conn, tx))
+                        {
+                            delShow.Parameters.AddWithValue("@ShowtimeId", showtimeId);
+                            int rows = delShow.ExecuteNonQuery();
+                            if (rows == 0)
+                            {
+                                SafeRollback(tx);
+                                errorMessage = "Không tìm thấy suất chiếu để xóa.";
+                                return false;
+                            }
+                        }
+
+                        tx.Commit();
+                        return true;
+                    }
+                    catch (Exception ex)
+                    {
+                        SafeRollback(tx);
+                        errorMessage = "Lỗi SQL khi xóa suất chiếu: " + ex.Message;
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    public class RoomModel
+    {
+        public int RoomId { get; set; }
+        public string RoomName { get; set; }
+        public int TotalSeats { get; set; }
+    }
+
+    public class ShowtimeAdminModel
+    {
+        public int ShowtimeId { get; set; }
+        public int MovieId { get; set; }
+        public string MovieTitle { get; set; }
+        public int RoomId { get; set; }
+        public string RoomName { get; set; }
+        public DateTime StartTime { get; set; }
+        public decimal TicketPrice { get; set; }
+        public int FreeSeats { get; set; }
+        public int BusySeats { get; set; }
     }
 }

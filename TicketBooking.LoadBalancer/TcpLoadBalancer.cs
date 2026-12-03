@@ -3,9 +3,13 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using TicketBooking.Shared;
 
 namespace TicketBooking.LoadBalancer
 {
@@ -13,15 +17,32 @@ namespace TicketBooking.LoadBalancer
     {
         private readonly int _listenPort;
         private readonly List<BackendNode> _nodes;
+        private readonly int _healthCheckIntervalMs;
+        private readonly bool _useTlsPingProbe;
+        private readonly TlsValidationMode _tlsValidationMode;
+        private readonly List<string> _allowedNodeThumbprints;
+        private readonly string _tlsTargetHost;
         private readonly object _selectLock = new object();
         private int _roundRobinIndex = 0;
         private TcpListener _listener;
         private CancellationTokenSource _cts;
 
-        public TcpLoadBalancer(int listenPort, List<BackendNode> backendNodes)
+        public TcpLoadBalancer(
+            int listenPort,
+            List<BackendNode> backendNodes,
+            int healthCheckIntervalMs = 5000,
+            bool useTlsPingProbe = false,
+            TlsValidationMode tlsValidationMode = TlsValidationMode.AnyCertificate,
+            string allowedNodeThumbprintsCsv = null,
+            string tlsTargetHost = "localhost")
         {
             _listenPort = listenPort;
-            _nodes = backendNodes;
+            _nodes = backendNodes ?? new List<BackendNode>();
+            _healthCheckIntervalMs = Math.Max(500, healthCheckIntervalMs);
+            _useTlsPingProbe = useTlsPingProbe;
+            _tlsValidationMode = tlsValidationMode;
+            _allowedNodeThumbprints = TlsValidationHelper.ParseThumbprints(allowedNodeThumbprintsCsv);
+            _tlsTargetHost = string.IsNullOrWhiteSpace(tlsTargetHost) ? null : tlsTargetHost.Trim();
         }
 
         public void Start()
@@ -123,9 +144,13 @@ namespace TicketBooking.LoadBalancer
                 NetworkStream backendStream = backendClient.GetStream();
 
                 // Chuyển tiếp luồng byte 2 chiều (giữ nguyên toàn vẹn phiên mã hóa TLS 1.2)
-                Task c2s = PipeStreamAsync(clientStream, backendStream, token);
-                Task s2c = PipeStreamAsync(backendStream, clientStream, token);
-                await Task.WhenAny(c2s, s2c);
+                using (CancellationTokenSource proxyCts = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    Task c2s = PipeStreamAsync(clientStream, backendStream, proxyCts.Token);
+                    Task s2c = PipeStreamAsync(backendStream, clientStream, proxyCts.Token);
+                    await Task.WhenAny(c2s, s2c);
+                    proxyCts.Cancel();
+                }
             }
             catch (Exception ex)
             {
@@ -155,24 +180,38 @@ namespace TicketBooking.LoadBalancer
                     await destination.FlushAsync(token);
                 }
             }
-            catch { }
+            catch (OperationCanceledException) { }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
+            catch (Exception ex)
+            {
+                if (!token.IsCancellationRequested)
+                {
+                    Log($"[PIPE_WARN] Lỗi chuyển tiếp luồng: {ex.Message}");
+                }
+            }
         }
 
         private async Task HealthCheckLoopAsync(CancellationToken token)
         {
             while (!token.IsCancellationRequested)
             {
-                foreach (BackendNode node in _nodes)
+                if (_nodes.Count > 0)
                 {
-                    bool currentlyAlive = await CheckNodeAliveAsync(node);
-                    if (currentlyAlive != node.IsAlive)
+                    Task[] checks = _nodes.Select(async node =>
                     {
-                        node.IsAlive = currentlyAlive;
-                        Log($"[HEALTH] {node} chuyển trạng thái -> {(currentlyAlive ? "ONLINE" : "OFFLINE")}");
-                    }
+                        bool currentlyAlive = await CheckNodeAliveAsync(node);
+                        if (currentlyAlive != node.IsAlive)
+                        {
+                            node.IsAlive = currentlyAlive;
+                            Log($"[HEALTH] {node} chuyển trạng thái -> {(currentlyAlive ? "ONLINE" : "OFFLINE")}");
+                        }
+                    }).ToArray();
+
+                    await Task.WhenAll(checks);
                 }
 
-                try { await Task.Delay(10000, token); }
+                try { await Task.Delay(_healthCheckIntervalMs, token); }
                 catch (TaskCanceledException) { break; }
             }
         }
@@ -184,10 +223,51 @@ namespace TicketBooking.LoadBalancer
                 using (TcpClient probe = new TcpClient())
                 {
                     Task connectTask = probe.ConnectAsync(node.Host, node.Port);
-                    if (await Task.WhenAny(connectTask, Task.Delay(1000)) != connectTask)
+                    if (await Task.WhenAny(connectTask, Task.Delay(1500)) != connectTask)
+                    {
+                        _ = connectTask.ContinueWith(t => { Exception ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
                         return false;
+                    }
                     await connectTask;
-                    return true;
+
+                    if (!_useTlsPingProbe)
+                        return true;
+
+                    string targetHost = _tlsTargetHost ?? node.Host;
+                    using (SslStream sslStream = new SslStream(
+                        probe.GetStream(),
+                        false,
+                        (sender, cert, chain, errors) =>
+                            TlsValidationHelper.ValidateServerCertificate(
+                                cert,
+                                errors,
+                                _tlsValidationMode,
+                                _allowedNodeThumbprints)))
+                    {
+                        Task authTask = sslStream.AuthenticateAsClientAsync(targetHost, null, SslProtocols.Tls12, false);
+                        if (await Task.WhenAny(authTask, Task.Delay(2000)) != authTask)
+                        {
+                            _ = authTask.ContinueWith(t => { Exception ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                            return false;
+                        }
+                        await authTask;
+
+                        using (StreamWriter writer = new StreamWriter(sslStream, new UTF8Encoding(false), 1024, leaveOpen: true) { AutoFlush = true })
+                        using (StreamReader reader = new StreamReader(sslStream, new UTF8Encoding(false), false, 1024, leaveOpen: true))
+                        {
+                            string pingJson = "{\"MessageType\":\"PING\",\"RequestId\":\"" + Guid.NewGuid().ToString("N") + "\",\"Data\":{\"Probe\":true}}";
+                            await writer.WriteLineAsync(pingJson);
+
+                            Task<string> readTask = reader.ReadLineAsync();
+                            if (await Task.WhenAny(readTask, Task.Delay(1500)) != readTask)
+                                return false;
+
+                            string reply = await readTask;
+                            return !string.IsNullOrWhiteSpace(reply)
+                                && reply.IndexOf("PONG", StringComparison.OrdinalIgnoreCase) >= 0
+                                && reply.IndexOf("SUCCESS", StringComparison.OrdinalIgnoreCase) >= 0;
+                        }
+                    }
                 }
             }
             catch

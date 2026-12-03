@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
 using System.Drawing;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -24,6 +25,58 @@ namespace nhom4_Real_time_booking_and_ticketing_system
         private void FrmLogin_Load(object sender, EventArgs e)
         {
             lblMessage.Text = "";
+            LoadLastServerEndpoint();
+        }
+
+        private static string GetLastServerFilePath()
+        {
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "TicketBookingClient",
+                "last_server.txt");
+        }
+
+        private void LoadLastServerEndpoint()
+        {
+            try
+            {
+                string filePath = GetLastServerFilePath();
+                if (!File.Exists(filePath))
+                    return;
+
+                string[] lines = File.ReadAllLines(filePath, Encoding.UTF8);
+                if (lines.Length >= 2)
+                {
+                    string savedIp = (lines[0] ?? string.Empty).Trim();
+                    int savedPort;
+                    if (!string.IsNullOrWhiteSpace(savedIp) &&
+                        int.TryParse((lines[1] ?? string.Empty).Trim(), out savedPort) &&
+                        savedPort >= 1 && savedPort <= 65535)
+                    {
+                        txtServerIP.Text = savedIp;
+                        txtServerPort.Text = savedPort.ToString();
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void SaveLastServerEndpoint(string host, int port)
+        {
+            try
+            {
+                string filePath = GetLastServerFilePath();
+                string dir = Path.GetDirectoryName(filePath);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+
+                File.WriteAllLines(filePath, new[] { host.Trim(), port.ToString() }, Encoding.UTF8);
+            }
+            catch
+            {
+            }
         }
 
         private async void btnLogin_Click(object sender, EventArgs e)
@@ -93,11 +146,13 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 }
 
                 AppSession.UserId = resp.UserId;
+                AppSession.Username = resp.Data?["Username"]?.ToString() ?? username;
                 AppSession.ServerId = resp.ServerId;
                 if (string.IsNullOrWhiteSpace(AppSession.UserId))
                     throw new Exception("Server không trả về UserId hợp lệ.");
 
                 AppSession.RememberLogin(username, encoded);
+                SaveLastServerEndpoint(ip, port);
 
                 lblMessage.Text = "Đăng nhập thành công!";
                 FrmMovieList next = new FrmMovieList();
