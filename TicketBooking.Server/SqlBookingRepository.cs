@@ -659,9 +659,9 @@ namespace TicketBooking.Server
         public string GetMovieContextForAi()
         {
             var sb = new StringBuilder();
-            sb.AppendLine("DANH SÁCH PHIM ĐANG CHIẾU (Xếp từ HOT nhất xuống):");
+            sb.AppendLine("DANH SÁCH PHIM ĐANG CHIẾU (Xếp theo độ phổ biến giảm dần):");
 
-            string sql = @"
+            string movieSql = @"
         SELECT 
             m.MovieId,
             m.Title,
@@ -677,10 +677,25 @@ namespace TicketBooking.Server
         GROUP BY m.MovieId, m.Title, m.Genre, m.DurationMinutes
         ORDER BY VeDaBan DESC, m.MovieId ASC;";
 
+            string showtimeSql = @"
+        SELECT TOP 30
+            m.Title,
+            r.RoomName,
+            st.StartTime,
+            st.TicketPrice,
+            COUNT(CASE WHEN sr.Status = 0 THEN 1 END) AS GheConTrong
+        FROM Showtimes st
+        JOIN Movies m ON st.MovieId = m.MovieId
+        JOIN Rooms r ON st.RoomId = r.RoomId
+        LEFT JOIN SeatReservations sr ON st.ShowtimeId = sr.ShowtimeId
+        WHERE st.StartTime >= CAST(GETDATE() AS DATE)
+        GROUP BY st.ShowtimeId, m.Title, r.RoomName, st.StartTime, st.TicketPrice
+        ORDER BY st.StartTime ASC, st.ShowtimeId ASC;";
+
             using (var conn = new SqlConnection(_connectionString))
             {
                 conn.Open();
-                using (var cmd = new SqlCommand(sql, conn))
+                using (var cmd = new SqlCommand(movieSql, conn))
                 using (var reader = cmd.ExecuteReader())
                 {
                     int rank = 1;
@@ -689,14 +704,39 @@ namespace TicketBooking.Server
                         sb.AppendLine(string.Format(
                             "- Top {0}: \"{1}\" | Thể loại: {2} | {3} phút | Đã bán: {4} vé | Còn: {5} ghế | Giá: {6:N0}đ - {7:N0}đ",
                             rank++,
-                            reader["Title"],
-                            reader["Genre"],
+                            BookingService.SanitizeAiContextText(reader["Title"].ToString()),
+                            BookingService.SanitizeAiContextText(reader["Genre"].ToString()),
                             reader["DurationMinutes"],
                             reader["VeDaBan"],
                             reader["GheConTrong"],
                             Convert.ToDecimal(reader["GiaThapNhat"]),
                             Convert.ToDecimal(reader["GiaCaoNhat"])));
                     }
+                }
+
+                sb.AppendLine();
+                sb.AppendLine("LỊCH SUẤT CHIẾU TRONG NGÀY & SẮP TỚI:");
+
+                int showCount = 0;
+                using (var showCmd = new SqlCommand(showtimeSql, conn))
+                using (var showReader = showCmd.ExecuteReader())
+                {
+                    while (showReader.Read())
+                    {
+                        showCount++;
+                        sb.AppendLine(string.Format(
+                            "- \"{0}\" | {1} | Giờ chiếu: {2:HH:mm dd/MM/yyyy} | Giá: {3:N0}đ | Còn: {4} ghế trống",
+                            BookingService.SanitizeAiContextText(showReader["Title"].ToString()),
+                            BookingService.SanitizeAiContextText(showReader["RoomName"].ToString()),
+                            Convert.ToDateTime(showReader["StartTime"]),
+                            Convert.ToDecimal(showReader["TicketPrice"]),
+                            showReader["GheConTrong"]));
+                    }
+                }
+
+                if (showCount == 0)
+                {
+                    sb.AppendLine("- Hiện chưa có suất chiếu sắp tới.");
                 }
             }
             return sb.ToString();

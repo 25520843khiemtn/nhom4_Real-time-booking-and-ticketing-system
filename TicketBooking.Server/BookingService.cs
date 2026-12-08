@@ -192,5 +192,32 @@ namespace TicketBooking.Server
         {
             return _repo.GetMovieContextForAi();
         }
+
+        internal static string SanitizeAiContextText(string raw, int maxLength = 100)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return string.Empty;
+
+            string cleaned = raw
+                .Replace("\r", " ")
+                .Replace("\n", " ")
+                .Replace("\t", " ")
+                .Replace("<", "(")
+                .Replace(">", ")")
+                .Replace("`", "'")
+                .Trim();
+
+            while (cleaned.Contains("  "))
+            {
+                cleaned = cleaned.Replace("  ", " ");
+            }
+
+            if (cleaned.Length > maxLength)
+            {
+                cleaned = cleaned.Substring(0, maxLength).Trim();
+            }
+
+            return cleaned;
+        }
     }
 }

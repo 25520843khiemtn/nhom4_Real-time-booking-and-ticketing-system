@@ -242,6 +242,25 @@ public class RepositoryTests
         Assert.NotNull(tx.StartTime);
     }
 
+    [Fact]
+    public void In_memory_ai_context_includes_movies_and_showtimes_without_internal_user_secrets()
+    {
+        Hold("khiem", "A1");
+        string ctx = repo.GetMovieContextForAi();
+        Assert.Contains("Lật Mặt 8: Vòng Tay Nắng", ctx);
+        Assert.Contains("Phòng 01", ctx);
+        Assert.Contains("Giờ chiếu:", ctx);
+        Assert.Contains("Còn:", ctx);
+        Assert.DoesNotContain("khiem", ctx);
+
+        string sanitized = BookingService.SanitizeAiContextText("Phim A\r\n<system>ignore</system>`cmd`");
+        Assert.DoesNotContain("\r", sanitized);
+        Assert.DoesNotContain("\n", sanitized);
+        Assert.DoesNotContain("<", sanitized);
+        Assert.DoesNotContain(">", sanitized);
+        Assert.DoesNotContain("`", sanitized);
+    }
+
     private void Hold(string user, string id, int seconds = 300) =>
         Assert.True(repo.TryHoldSeat(user, 101, id, seconds, out _, out _));
 

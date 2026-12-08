@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
@@ -12,14 +13,27 @@ namespace TicketBooking.Server
         private readonly string _serverId;
         private readonly Action<string> _log;
         private readonly string _peerAuthToken;
-        private readonly AiChatService _aiChatService = new AiChatService();
+        private readonly AiChatService _aiChatService;
+        private readonly int _aiMinIntervalMs;
+        private readonly int _aiMaxRequestsPerMinute;
+        private readonly ConcurrentDictionary<string, Queue<DateTime>> _aiRateWindows =
+            new ConcurrentDictionary<string, Queue<DateTime>>(StringComparer.OrdinalIgnoreCase);
 
-        public RequestHandler(BookingService bookingService, string serverId, Action<string> logCallback, string peerAuthToken = null)
+        public RequestHandler(
+            BookingService bookingService,
+            string serverId,
+            Action<string> logCallback,
+            string peerAuthToken = null,
+            int aiMinIntervalMs = 3000,
+            int aiMaxRequestsPerMinute = 15)
         {
             _bookingService = bookingService;
             _serverId = serverId;
             _log = logCallback;
             _peerAuthToken = peerAuthToken;
+            _aiMinIntervalMs = Math.Max(0, aiMinIntervalMs);
+            _aiMaxRequestsPerMinute = Math.Max(0, aiMaxRequestsPerMinute);
+            _aiChatService = new AiChatService(logCallback);
         }
 
         public string HandleRawMessage(string rawJson, ClientSession session)
@@ -312,6 +326,47 @@ namespace TicketBooking.Server
                 new { Message = message, Transaction = transaction, Seats = soldSeats }, activeUser, _serverId);
         }
 
+        private bool TryConsumeAiRateLimit(string userId, out string errorMessage)
+        {
+            errorMessage = null;
+            if (_aiMinIntervalMs == 0 && _aiMaxRequestsPerMinute == 0)
+                return true;
+
+            Queue<DateTime> history = _aiRateWindows.GetOrAdd(userId, _ => new Queue<DateTime>());
+            DateTime now = DateTime.UtcNow;
+
+            lock (history)
+            {
+                while (history.Count > 0 && (now - history.Peek()).TotalSeconds >= 60)
+                {
+                    history.Dequeue();
+                }
+
+                if (_aiMinIntervalMs > 0 && history.Count > 0)
+                {
+                    DateTime last = DateTime.MinValue;
+                    foreach (DateTime ts in history) last = ts;
+
+                    double elapsedMs = (now - last).TotalMilliseconds;
+                    if (elapsedMs < _aiMinIntervalMs)
+                    {
+                        int waitSec = Math.Max(1, (int)Math.Ceiling((_aiMinIntervalMs - elapsedMs) / 1000.0));
+                        errorMessage = $"Bạn thao tác hơi nhanh, vui lòng đợi {waitSec} giây rồi gửi câu hỏi tiếp theo nhé.";
+                        return false;
+                    }
+                }
+
+                if (_aiMaxRequestsPerMinute > 0 && history.Count >= _aiMaxRequestsPerMinute)
+                {
+                    errorMessage = $"Bạn đã đạt giới hạn {_aiMaxRequestsPerMinute} câu hỏi/phút. Vui lòng thử lại sau ít giây.";
+                    return false;
+                }
+
+                history.Enqueue(now);
+                return true;
+            }
+        }
+
         private async Task<ProtocolMessage> HandleAiChatAsync(ProtocolMessage req, ClientSession session)
         {
             string activeUser;
@@ -320,7 +375,7 @@ namespace TicketBooking.Server
                 return authErr;
 
             AiChatPayload payload = req.GetData<AiChatPayload>();
-            string prompt = payload != null ? payload.Prompt : string.Empty;
+            string prompt = payload != null && payload.Prompt != null ? payload.Prompt.Trim() : string.Empty;
 
             if (string.IsNullOrWhiteSpace(prompt))
             {
@@ -330,7 +385,26 @@ namespace TicketBooking.Server
                     activeUser, _serverId);
             }
 
-            _log($"[{session?.EndPoint}] Hỏi AI: {prompt}");
+            if (prompt.Length > AiChatService.MaxPromptLength)
+            {
+                _log?.Invoke($"[AI_GUARD][LENGTH_BLOCK] User '{activeUser}' gửi prompt dài {prompt.Length} ký tự (vượt giới hạn {AiChatService.MaxPromptLength}).");
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.AI_CHAT, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = $"Câu hỏi quá dài (tối đa {AiChatService.MaxPromptLength} ký tự). Vui lòng nhập ngắn gọn hơn." },
+                    activeUser, _serverId);
+            }
+
+            string rateLimitErr;
+            if (!TryConsumeAiRateLimit(activeUser, out rateLimitErr))
+            {
+                _log?.Invoke($"[AI_GUARD][RATE_LIMIT] User '{activeUser}' vượt giới hạn tần suất hỏi AI.");
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.AI_CHAT, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = rateLimitErr },
+                    activeUser, _serverId);
+            }
+
+            _log?.Invoke($"[{session?.EndPoint}] Hỏi AI: {prompt}");
             string movieContext = _bookingService.GetMovieContextForAi();
             string reply = await _aiChatService.AskAsync(prompt, movieContext).ConfigureAwait(false);
 
