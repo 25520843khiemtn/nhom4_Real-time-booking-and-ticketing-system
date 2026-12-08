@@ -17,6 +17,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             InitializeComponent();
 
             AcceptButton = btnSend;
+            txtMessage.MaxLength = 300;
 
             Load += FrmAI_Load;
             btnBack.Click += (s, e) => Close();
@@ -142,6 +143,13 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             if (prompt.Length == 0)
             {
                 tsslStatus.Text = "Vui lòng nhập câu hỏi.";
+                txtMessage.Focus();
+                return;
+            }
+
+            if (prompt.Length > 300)
+            {
+                tsslStatus.Text = "Câu hỏi tối đa 300 ký tự.";
                 txtMessage.Focus();
                 return;
             }

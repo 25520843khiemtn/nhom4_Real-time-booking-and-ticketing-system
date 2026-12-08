@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using TicketBooking.Shared;
 
 namespace TicketBooking.Server
@@ -353,7 +354,81 @@ namespace TicketBooking.Server
         }
         public string GetMovieContextForAi()
         {
-            return "Server đang chạy chế độ RAM (chưa kết nối SQL Server).";
+            StringBuilder sb = new StringBuilder();
+
+            lock (_ramLock)
+            {
+                sb.AppendLine("DANH SÁCH PHIM ĐANG CHIẾU (Xếp theo độ phổ biến giảm dần):");
+
+                var movieStats = _movies
+                    .Select(m =>
+                    {
+                        List<ShowtimeModel> shows = _showtimes.Where(st => st.MovieId == m.MovieId).ToList();
+                        HashSet<int> showIds = new HashSet<int>(shows.Select(st => st.ShowtimeId));
+                        int soldCount = _seats.Count(s => showIds.Contains(s.ShowtimeId) && s.Status == SeatStatus.Sold);
+                        int freeCount = _seats.Count(s => showIds.Contains(s.ShowtimeId) && s.Status == SeatStatus.Available);
+                        decimal minPrice = shows.Count > 0 ? shows.Min(st => st.TicketPrice) : 0;
+                        decimal maxPrice = shows.Count > 0 ? shows.Max(st => st.TicketPrice) : 0;
+                        return new
+                        {
+                            Movie = m,
+                            SoldCount = soldCount,
+                            FreeCount = freeCount,
+                            MinPrice = minPrice,
+                            MaxPrice = maxPrice
+                        };
+                    })
+                    .OrderByDescending(x => x.SoldCount)
+                    .ThenBy(x => x.Movie.MovieId)
+                    .ToList();
+
+                int rank = 1;
+                foreach (var item in movieStats)
+                {
+                    sb.AppendLine(string.Format(
+                        "- Top {0}: \"{1}\" | Thể loại: {2} | {3} phút | Đã bán: {4} vé | Còn: {5} ghế | Giá: {6:N0}đ - {7:N0}đ",
+                        rank++,
+                        BookingService.SanitizeAiContextText(item.Movie.Title),
+                        BookingService.SanitizeAiContextText(item.Movie.Genre),
+                        item.Movie.DurationMinutes,
+                        item.SoldCount,
+                        item.FreeCount,
+                        item.MinPrice,
+                        item.MaxPrice));
+                }
+
+                sb.AppendLine();
+                sb.AppendLine("LỊCH SUẤT CHIẾU HIỆN CÓ:");
+
+                List<ShowtimeModel> orderedShows = _showtimes
+                    .OrderBy(st => st.StartTime)
+                    .ThenBy(st => st.ShowtimeId)
+                    .Take(30)
+                    .ToList();
+
+                if (orderedShows.Count == 0)
+                {
+                    sb.AppendLine("- Hiện chưa có suất chiếu nào.");
+                }
+                else
+                {
+                    foreach (ShowtimeModel st in orderedShows)
+                    {
+                        MovieModel movie = _movies.FirstOrDefault(m => m.MovieId == st.MovieId);
+                        string title = movie != null ? BookingService.SanitizeAiContextText(movie.Title) : "Phim đang chiếu";
+                        int freeSeats = _seats.Count(s => s.ShowtimeId == st.ShowtimeId && s.Status == SeatStatus.Available);
+                        sb.AppendLine(string.Format(
+                            "- \"{0}\" | {1} | Giờ chiếu: {2:HH:mm dd/MM/yyyy} | Giá: {3:N0}đ | Còn: {4} ghế trống",
+                            title,
+                            BookingService.SanitizeAiContextText(st.RoomName),
+                            st.StartTime,
+                            st.TicketPrice,
+                            freeSeats));
+                    }
+                }
+            }
+
+            return sb.ToString();
         }
     }
 }
