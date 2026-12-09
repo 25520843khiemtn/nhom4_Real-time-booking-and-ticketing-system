@@ -14,6 +14,9 @@ namespace TicketBooking.Server
         private readonly Action<string> _log;
         private readonly string _peerAuthToken;
         private readonly AiChatService _aiChatService;
+        private readonly PaymentQrManager _paymentQrManager;
+        private readonly Func<string> _paymentBaseUrlProvider;
+        private readonly RegistrationOtpManager _registrationOtpManager;
         private readonly int _aiMinIntervalMs;
         private readonly int _aiMaxRequestsPerMinute;
         private readonly ConcurrentDictionary<string, Queue<DateTime>> _aiRateWindows =
@@ -25,7 +28,10 @@ namespace TicketBooking.Server
             Action<string> logCallback,
             string peerAuthToken = null,
             int aiMinIntervalMs = 3000,
-            int aiMaxRequestsPerMinute = 15)
+            int aiMaxRequestsPerMinute = 15,
+            PaymentQrManager paymentQrManager = null,
+            Func<string> paymentBaseUrlProvider = null,
+            RegistrationOtpManager registrationOtpManager = null)
         {
             _bookingService = bookingService;
             _serverId = serverId;
@@ -34,6 +40,10 @@ namespace TicketBooking.Server
             _aiMinIntervalMs = Math.Max(0, aiMinIntervalMs);
             _aiMaxRequestsPerMinute = Math.Max(0, aiMaxRequestsPerMinute);
             _aiChatService = new AiChatService(logCallback);
+            _paymentQrManager = paymentQrManager;
+            _paymentBaseUrlProvider = paymentBaseUrlProvider;
+            _registrationOtpManager = registrationOtpManager
+                ?? new RegistrationOtpManager(bookingService, new EmailOtpService(logCallback), logCallback);
         }
 
         public string HandleRawMessage(string rawJson, ClientSession session)
@@ -157,6 +167,12 @@ namespace TicketBooking.Server
                 case MessageTypes.REGISTER:
                     return HandleRegister(req, session);
 
+                case MessageTypes.REQUEST_REGISTER_OTP:
+                    return await HandleRequestRegisterOtpAsync(req, session).ConfigureAwait(false);
+
+                case MessageTypes.VERIFY_REGISTER_OTP:
+                    return HandleVerifyRegisterOtp(req, session);
+
                 case MessageTypes.GET_MOVIES:
                     return ProtocolMessage.CreateResponse(
                         MessageTypes.GET_MOVIES, req.RequestId, ResponseStatus.SUCCESS,
@@ -164,6 +180,15 @@ namespace TicketBooking.Server
 
                 case MessageTypes.AI_CHAT:
                     return await HandleAiChatAsync(req, session).ConfigureAwait(false);
+
+                case MessageTypes.CREATE_PAYMENT_QR:
+                    return HandleCreatePaymentQr(req, session);
+
+                case MessageTypes.GET_PAYMENT_STATUS:
+                    return HandleGetPaymentStatus(req, session);
+
+                case MessageTypes.CANCEL_PAYMENT_QR:
+                    return HandleCancelPaymentQr(req, session);
 
                 case MessageTypes.GET_SHOWTIMES:
                     GetShowtimesPayload showReq = req.GetData<GetShowtimesPayload>();
@@ -225,7 +250,7 @@ namespace TicketBooking.Server
             if (!_bookingService.Login(username, decodedPassword, out validUserId))
             {
                 _log($"[{session?.EndPoint}] Đăng nhập thất bại: '{username}'.");
-                return ProtocolMessage.CreateResponse(MessageTypes.LOGIN, req.RequestId, ResponseStatus.ERROR, new { Message = "Sai tên đăng nhập hoặc mật khẩu." }, null, _serverId);
+                return ProtocolMessage.CreateResponse(MessageTypes.LOGIN, req.RequestId, ResponseStatus.ERROR, new { Message = "Sai tên đăng nhập/Gmail hoặc mật khẩu." }, null, _serverId);
             }
 
             if (session != null) session.UserId = validUserId;
@@ -258,6 +283,90 @@ namespace TicketBooking.Server
             return ProtocolMessage.CreateResponse(
                 MessageTypes.REGISTER, req.RequestId, ResponseStatus.SUCCESS,
                 new { Message = "Đăng ký tài khoản thành công.", Username = username },
+                null, _serverId);
+        }
+
+        private async Task<ProtocolMessage> HandleRequestRegisterOtpAsync(ProtocolMessage req, ClientSession session)
+        {
+            RegisterPayload reg = req.GetData<RegisterPayload>();
+            if (reg == null ||
+                string.IsNullOrWhiteSpace(reg.Username) ||
+                string.IsNullOrWhiteSpace(reg.Password) ||
+                string.IsNullOrWhiteSpace(reg.Email))
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.REQUEST_REGISTER_OTP, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Vui lòng nhập đầy đủ Gmail, tên đăng nhập và mật khẩu." },
+                    null, _serverId);
+            }
+
+            string decodedPassword;
+            try { decodedPassword = Base64Helper.Decode(reg.Password); }
+            catch (FormatException)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.REQUEST_REGISTER_OTP, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Mật khẩu đăng ký không đúng định dạng Base64." },
+                    null, _serverId);
+            }
+
+            OtpRequestResult result = await _registrationOtpManager
+                .RequestOtpAsync(reg.Username, decodedPassword, reg.FullName, reg.Email)
+                .ConfigureAwait(false);
+
+            if (!result.Success)
+            {
+                _log($"[{session?.EndPoint}] Yêu cầu OTP đăng ký bị từ chối ({reg.Email}): {result.Message}");
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.REQUEST_REGISTER_OTP, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = result.Message },
+                    null, _serverId);
+            }
+
+            return ProtocolMessage.CreateResponse(
+                MessageTypes.REQUEST_REGISTER_OTP, req.RequestId, ResponseStatus.SUCCESS,
+                new
+                {
+                    Message = result.Message,
+                    MaskedEmail = result.MaskedEmail,
+                    ExpiresInSeconds = result.ExpiresInSeconds,
+                    ResendCooldownSeconds = result.ResendCooldownSeconds,
+                    UsedDevLogFallback = result.UsedDevLogFallback
+                },
+                null, _serverId);
+        }
+
+        private ProtocolMessage HandleVerifyRegisterOtp(ProtocolMessage req, ClientSession session)
+        {
+            VerifyRegisterOtpPayload payload = req.GetData<VerifyRegisterOtpPayload>();
+            if (payload == null ||
+                string.IsNullOrWhiteSpace(payload.Email) ||
+                string.IsNullOrWhiteSpace(payload.OtpCode))
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.VERIFY_REGISTER_OTP, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Vui lòng nhập địa chỉ Gmail và mã xác nhận 6 chữ số." },
+                    null, _serverId);
+            }
+
+            OtpVerifyResult result = _registrationOtpManager.VerifyOtpAndRegister(payload.Email, payload.OtpCode);
+            if (!result.Success)
+            {
+                _log($"[{session?.EndPoint}] Xác thực OTP thất bại ({payload.Email}): {result.Message}");
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.VERIFY_REGISTER_OTP, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = result.Message },
+                    null, _serverId);
+            }
+
+            return ProtocolMessage.CreateResponse(
+                MessageTypes.VERIFY_REGISTER_OTP, req.RequestId, ResponseStatus.SUCCESS,
+                new
+                {
+                    Message = result.Message,
+                    Username = result.Username,
+                    Email = result.Email
+                },
                 null, _serverId);
         }
 
@@ -411,6 +520,129 @@ namespace TicketBooking.Server
             return ProtocolMessage.CreateResponse(
                 MessageTypes.AI_CHAT, req.RequestId, ResponseStatus.SUCCESS,
                 new { Reply = reply },
+                activeUser, _serverId);
+        }
+
+        private ProtocolMessage HandleCreatePaymentQr(ProtocolMessage req, ClientSession session)
+        {
+            string activeUser;
+            ProtocolMessage authErr;
+            if (!TryGetAuthenticatedUser(req, session, "Vui lòng đăng nhập trước khi tạo mã QR thanh toán.", out activeUser, out authErr))
+                return authErr;
+
+            if (_paymentQrManager == null)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.CREATE_PAYMENT_QR, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Server chưa bật cổng thanh toán QR." },
+                    activeUser, _serverId);
+            }
+
+            CreatePaymentQrPayload payload = req.GetData<CreatePaymentQrPayload>();
+            if (payload == null)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.CREATE_PAYMENT_QR, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Dữ liệu tạo mã QR không hợp lệ." },
+                    activeUser, _serverId);
+            }
+
+            string baseUrl = _paymentBaseUrlProvider != null ? _paymentBaseUrlProvider() : null;
+            PaymentQrInfoModel info;
+            string errorMsg;
+            bool ok = _paymentQrManager.CreateSession(
+                activeUser,
+                session != null ? session.ConnectionId : null,
+                payload.ShowtimeId,
+                payload.SeatIds,
+                baseUrl,
+                out info,
+                out errorMsg);
+
+            if (!ok)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.CREATE_PAYMENT_QR, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = errorMsg ?? "Không thể tạo mã QR thanh toán." },
+                    activeUser, _serverId);
+            }
+
+            return ProtocolMessage.CreateResponse(
+                MessageTypes.CREATE_PAYMENT_QR, req.RequestId, ResponseStatus.SUCCESS,
+                info,
+                activeUser, _serverId);
+        }
+
+        private ProtocolMessage HandleGetPaymentStatus(ProtocolMessage req, ClientSession session)
+        {
+            string activeUser;
+            ProtocolMessage authErr;
+            if (!TryGetAuthenticatedUser(req, session, "Vui lòng đăng nhập trước khi kiểm tra trạng thái thanh toán.", out activeUser, out authErr))
+                return authErr;
+
+            if (_paymentQrManager == null)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.GET_PAYMENT_STATUS, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Server chưa bật cổng thanh toán QR." },
+                    activeUser, _serverId);
+            }
+
+            PaymentQrActionPayload payload = req.GetData<PaymentQrActionPayload>();
+            PaymentQrInfoModel info;
+            string errorMsg;
+            bool ok = _paymentQrManager.TryGetSessionInfoForUser(
+                payload != null ? payload.PaymentToken : null,
+                activeUser,
+                out info,
+                out errorMsg);
+
+            if (!ok)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.GET_PAYMENT_STATUS, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = errorMsg ?? "Không tìm thấy phiên thanh toán QR." },
+                    activeUser, _serverId);
+            }
+
+            return ProtocolMessage.CreateResponse(
+                MessageTypes.GET_PAYMENT_STATUS, req.RequestId, ResponseStatus.SUCCESS,
+                info,
+                activeUser, _serverId);
+        }
+
+        private ProtocolMessage HandleCancelPaymentQr(ProtocolMessage req, ClientSession session)
+        {
+            string activeUser;
+            ProtocolMessage authErr;
+            if (!TryGetAuthenticatedUser(req, session, "Vui lòng đăng nhập trước khi hủy phiên thanh toán QR.", out activeUser, out authErr))
+                return authErr;
+
+            if (_paymentQrManager == null)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.CANCEL_PAYMENT_QR, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Server chưa bật cổng thanh toán QR." },
+                    activeUser, _serverId);
+            }
+
+            PaymentQrActionPayload payload = req.GetData<PaymentQrActionPayload>();
+            PaymentQrInfoModel info = _paymentQrManager.CancelPayment(
+                payload != null ? payload.PaymentToken : null,
+                expectedUserId: activeUser,
+                notifyClient: false);
+
+            if (info == null)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.CANCEL_PAYMENT_QR, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Không tìm thấy phiên thanh toán QR hợp lệ." },
+                    activeUser, _serverId);
+            }
+
+            return ProtocolMessage.CreateResponse(
+                MessageTypes.CANCEL_PAYMENT_QR, req.RequestId, ResponseStatus.SUCCESS,
+                info,
                 activeUser, _serverId);
         }
     }

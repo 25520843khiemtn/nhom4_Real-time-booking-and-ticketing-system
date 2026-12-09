@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <IsTestProject>true</IsTestProject>
@@ -16,6 +17,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../../TicketBooking.Shared/ProtocolModels.cs" Link="Production/ProtocolModels.cs" />
+    <Compile Include="../../TicketBooking.Shared/QrCodeEncoder.cs" Link="Production/QrCodeEncoder.cs" />
     <Compile Include="../../TicketBooking.Shared/TlsValidationHelper.cs" Link="Production/TlsValidationHelper.cs" />
     <Compile Include="../../TicketBooking.Server/BookingService.cs" Link="Production/BookingService.cs" />
     <Compile Include="../../TicketBooking.Server/IBookingRepository.cs" Link="Production/IBookingRepository.cs" />
@@ -26,6 +28,10 @@
     <Compile Include="../../TicketBooking.Server/ConnectionManager.cs" Link="Production/ConnectionManager.cs" />
     <Compile Include="../../TicketBooking.Server/TcpServer.cs" Link="Production/TcpServer.cs" />
     <Compile Include="../../TicketBooking.Server/PeerSyncManager.cs" Link="Production/PeerSyncManager.cs" />
+    <Compile Include="../../TicketBooking.Server/PaymentQrManager.cs" Link="Production/PaymentQrManager.cs" />
+    <Compile Include="../../TicketBooking.Server/PaymentHttpServer.cs" Link="Production/PaymentHttpServer.cs" />
+    <Compile Include="../../TicketBooking.Server/EmailOtpService.cs" Link="Production/EmailOtpService.cs" />
+    <Compile Include="../../TicketBooking.Server/RegistrationOtpManager.cs" Link="Production/RegistrationOtpManager.cs" />
     <Compile Include="../../TicketBooking.LoadBalancer/BackendNode.cs" Link="Production/BackendNode.cs" />
     <Compile Include="../../TicketBooking.LoadBalancer/TcpLoadBalancer.cs" Link="Production/TcpLoadBalancer.cs" />
     <Compile Include="../../nhom4_Real-time booking and ticketing system/Network/ClientConnection.cs" Link="Production/ClientConnection.cs" />

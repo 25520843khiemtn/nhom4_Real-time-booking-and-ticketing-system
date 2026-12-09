@@ -698,62 +698,107 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
             try
             {
-                ProtocolMessage request = new ProtocolMessage
+                SetMessage("Đang tạo mã QR thanh toán...");
+
+                ProtocolMessage createQrRequest = new ProtocolMessage
                 {
-                    MessageType = MessageTypes.BUY_TICKET,
+                    MessageType = MessageTypes.CREATE_PAYMENT_QR,
                     UserId = AppSession.UserId,
                     Data = JObject.FromObject(
-                        new BuyTicketPayload
+                        new CreatePaymentQrPayload
                         {
                             ShowtimeId = _selectedShowtime.ShowtimeId,
                             SeatIds = seatIds
                         })
                 };
 
-                ProtocolMessage response = await AppSession.Connection.SendRequestAsync(request);
+                ProtocolMessage qrResponse = await AppSession.Connection.SendRequestAsync(createQrRequest);
                 if (IsDisposed || Disposing)
                     return;
 
-                string message = response.Data?["Message"]?.ToString();
-
-                if (response.Status != ResponseStatus.SUCCESS)
+                if (qrResponse.Status != ResponseStatus.SUCCESS)
                 {
-                    SetMessage(message ?? "Thanh toán thất bại.");
-                    MessageBox.Show(message ?? "Thanh toán thất bại.", "Mua vé thất bại", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    string errMsg = qrResponse.Data?["Message"]?.ToString();
+                    SetMessage(errMsg ?? "Không thể tạo mã QR thanh toán.");
+                    MessageBox.Show(errMsg ?? "Không thể tạo mã QR thanh toán.", "Thanh toán thất bại", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     await LoadSeatsAsync();
                     return;
                 }
 
-                List<SeatModel> soldSeats =
-                    response.Data?["Seats"]?.ToObject<List<SeatModel>>();
-
-                if (soldSeats != null)
+                PaymentQrInfoModel qrInfo = qrResponse.GetData<PaymentQrInfoModel>();
+                if (qrInfo == null || string.IsNullOrWhiteSpace(qrInfo.PaymentToken))
                 {
-                    foreach (SeatModel seat in soldSeats)
-                    {
-                        ApplySeatModel(seat);
-                    }
+                    SetMessage("Dữ liệu mã QR từ Server không hợp lệ.");
+                    return;
                 }
 
-                TransactionModel transaction =
-                    response.Data?["Transaction"]?.ToObject<TransactionModel>();
-                string receiptPath = TrySaveTicketReceipt(transaction, seatIds);
+                SetMessage("Đang chờ xác nhận thanh toán qua mã QR...");
 
-                _heldSeatExpiry.Clear();
+                PaymentQrInfoModel paymentResult = null;
+                bool closedManually = false;
+                using (FrmQrPayment qrForm = new FrmQrPayment(qrInfo))
+                {
+                    qrForm.ShowDialog(this);
+                    paymentResult = qrForm.PaymentResult;
+                    closedManually = qrForm.ClosedManually;
+                }
 
-                UpdateSummary();
+                if (IsDisposed || Disposing)
+                    return;
 
-                SetMessage(message ?? "Thanh toán thành công.");
-                string receiptLine = !string.IsNullOrEmpty(receiptPath)
-                    ? "\nĐã lưu biên nhận: " + receiptPath
-                    : "";
-                MessageBox.Show(
-                    "Mua vé thành công!\n" +
-                    "Suất chiếu: " + _selectedShowtime.RoomName + " - " + _selectedShowtime.StartTime.ToString("dd/MM/yyyy HH:mm") + "\n" +
-                    "Ghế: " + string.Join(", ", seatIds) + "\n" +
-                    "Tổng tiền: " + (seatIds.Count * _selectedShowtime.TicketPrice).ToString("N0") + " VNĐ\n" +
-                    "Bạn có thể xem lại trong mục Lịch sử." + receiptLine,
-                    "Mua vé thành công", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                if (paymentResult != null && paymentResult.Status == PaymentQrStatus.PAID)
+                {
+                    if (paymentResult.Seats != null)
+                    {
+                        foreach (SeatModel seat in paymentResult.Seats)
+                        {
+                            ApplySeatModel(seat);
+                        }
+                    }
+
+                    string receiptPath = TrySaveTicketReceipt(paymentResult.Transaction, seatIds);
+                    _heldSeatExpiry.Clear();
+                    UpdateSummary();
+
+                    SetMessage(paymentResult.Message ?? "Thanh toán thành công! Đã đặt vé thành công.");
+                    string receiptLine = !string.IsNullOrEmpty(receiptPath)
+                        ? "\nĐã lưu biên nhận: " + receiptPath
+                        : "";
+                    MessageBox.Show(
+                        "Thanh toán thành công! Đã đặt vé thành công!\n" +
+                        "Suất chiếu: " + _selectedShowtime.RoomName + " - " + _selectedShowtime.StartTime.ToString("dd/MM/yyyy HH:mm") + "\n" +
+                        "Ghế: " + string.Join(", ", seatIds) + "\n" +
+                        "Tổng tiền: " + (seatIds.Count * _selectedShowtime.TicketPrice).ToString("N0") + " VNĐ\n" +
+                        "Bạn có thể xem lại trong mục Lịch sử." + receiptLine,
+                        "Thanh toán thành công", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                if (paymentResult != null && paymentResult.Status == PaymentQrStatus.CANCELLED)
+                {
+                    // Phương án A: Báo thanh toán thất bại/đã hủy nhưng vẫn giữ nguyên các ghế đang chọn.
+                    SetMessage("Thanh toán thất bại: Bạn đã hủy thanh toán. Các ghế vẫn đang được giữ.");
+                    MessageBox.Show(
+                        "Thanh toán thất bại!\n" +
+                        "Bạn đã chọn hủy thanh toán trên điện thoại.\n" +
+                        "Các ghế vẫn đang được giữ trong thời gian còn lại để bạn có thể thanh toán lại.",
+                        "Thanh toán thất bại", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+
+                if (paymentResult != null)
+                {
+                    string failMsg = paymentResult.Message ?? "Thanh toán thất bại.";
+                    SetMessage(failMsg);
+                    MessageBox.Show(failMsg, "Thanh toán thất bại", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    await LoadSeatsAsync();
+                    return;
+                }
+
+                if (closedManually)
+                {
+                    SetMessage("Đã đóng cửa sổ mã QR. Các ghế vẫn đang được giữ.");
+                }
             }
             catch (Exception ex)
             {

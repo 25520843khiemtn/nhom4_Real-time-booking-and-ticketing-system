@@ -15,6 +15,8 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 {
     public partial class FrmMovieList : Form
     {
+        private readonly List<Image> _loadedCardImages = new List<Image>();
+
         public FrmMovieList()
         {
             InitializeComponent();
@@ -52,7 +54,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                     return;
                 }
 
-                flpMovielist.Controls.Clear();
+                ClearMovieCards();
 
                 Label lblLoading = new Label();
                 lblLoading.Text = "Đang tải danh sách phim...";
@@ -83,7 +85,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
                 List<MovieModel> movies = response.GetData<List<MovieModel>>();
 
-                flpMovielist.Controls.Clear();
+                ClearMovieCards();
 
                 if (movies == null || movies.Count == 0)
                 {
@@ -108,7 +110,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             }
             catch (Exception ex)
             {
-                flpMovielist.Controls.Clear();
+                ClearMovieCards();
 
                 Label lblError = new Label();
                 lblError.Text = "Không thể tải danh sách phim.";
@@ -127,80 +129,149 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             }
         }
 
+        private void ClearMovieCards()
+        {
+            flpMovielist.Controls.Clear();
+            foreach (Image img in _loadedCardImages)
+            {
+                try { img.Dispose(); } catch { }
+            }
+            _loadedCardImages.Clear();
+        }
+
         private Panel CreateMovieCard(MovieModel movie)
         {
             Panel card = new Panel();
 
             card.BackColor = Color.FromArgb(24, 36, 56);
-            card.Size = new Size(340, 440);
+            card.Size = new Size(340, 446);
             card.Margin = new Padding(8);
+            card.Cursor = Cursors.Hand;
             card.Tag = movie;
 
-            PictureBox picture = new PictureBox();
+            Image posterImage = PosterHelper.LoadPosterImage(movie, 290, 270);
+            _loadedCardImages.Add(posterImage);
 
+            PictureBox picture = new PictureBox();
             picture.BackColor = Color.FromArgb(16, 24, 39);
-            picture.Location = new Point(25, 20);
+            picture.Location = new Point(25, 16);
             picture.Size = new Size(290, 270);
             picture.SizeMode = PictureBoxSizeMode.Zoom;
+            picture.Image = posterImage;
+            picture.Cursor = Cursors.Hand;
+            picture.Tag = movie;
+            picture.Click += MovieCard_OpenDetailClick;
+
+            string ratingCode = PosterHelper.GetAgeRatingCode(movie);
+            Label lblBadge = new Label();
+            lblBadge.Text = ratingCode;
+            lblBadge.BackColor = PosterHelper.GetAgeRatingColor(ratingCode);
+            lblBadge.ForeColor = Color.White;
+            lblBadge.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+            lblBadge.TextAlign = ContentAlignment.MiddleCenter;
+            lblBadge.Location = new Point(33, 24);
+            lblBadge.Size = new Size(44, 22);
+            lblBadge.Cursor = Cursors.Hand;
+            lblBadge.Tag = movie;
+            lblBadge.Click += MovieCard_OpenDetailClick;
 
             Label lblName = new Label();
-
             lblName.Text = movie.Title;
-            lblName.Font = new Font("Segoe UI", 13F, FontStyle.Bold);
-
+            lblName.Font = new Font("Segoe UI", 12.5F, FontStyle.Bold);
             lblName.ForeColor = Color.White;
-            lblName.Location = new Point(25, 302);
-            lblName.Size = new Size(290, 32);
+            lblName.Location = new Point(25, 294);
+            lblName.Size = new Size(290, 30);
             lblName.AutoEllipsis = true;
+            lblName.Cursor = Cursors.Hand;
+            lblName.Tag = movie;
+            lblName.Click += MovieCard_OpenDetailClick;
 
             Label lblDuration = new Label();
-
-            lblDuration.Text = "Thời lượng: " + movie.DurationMinutes + " phút";
-
+            lblDuration.Text = "Thời lượng: " + movie.DurationMinutes + " phút  |  " + ratingCode;
             lblDuration.ForeColor = Color.FromArgb(156, 163, 175);
-
-            lblDuration.Location = new Point(25, 338);
-            lblDuration.Size = new Size(290, 24);
+            lblDuration.Location = new Point(25, 328);
+            lblDuration.Size = new Size(290, 22);
+            lblDuration.Cursor = Cursors.Hand;
+            lblDuration.Tag = movie;
+            lblDuration.Click += MovieCard_OpenDetailClick;
 
             Label lblGenre = new Label();
-
             lblGenre.Text = "Thể loại: " +
                 (string.IsNullOrWhiteSpace(movie.Genre)
                     ? "Chưa cập nhật"
                     : movie.Genre);
-
             lblGenre.ForeColor = Color.FromArgb(156, 163, 175);
-
-            lblGenre.Location = new Point(25, 362);
-            lblGenre.Size = new Size(290, 24);
+            lblGenre.Location = new Point(25, 352);
+            lblGenre.Size = new Size(290, 22);
             lblGenre.AutoEllipsis = true;
+            lblGenre.Cursor = Cursors.Hand;
+            lblGenre.Tag = movie;
+            lblGenre.Click += MovieCard_OpenDetailClick;
+
+            Button btnDetail = new Button();
+            btnDetail.Text = "Xem chi tiết";
+            btnDetail.BackColor = Color.FromArgb(30, 41, 59);
+            btnDetail.ForeColor = Color.FromArgb(226, 232, 240);
+            btnDetail.FlatStyle = FlatStyle.Flat;
+            btnDetail.FlatAppearance.BorderColor = Color.FromArgb(71, 85, 105);
+            btnDetail.FlatAppearance.BorderSize = 1;
+            btnDetail.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
+            btnDetail.Cursor = Cursors.Hand;
+            btnDetail.Location = new Point(25, 386);
+            btnDetail.Size = new Size(138, 42);
+            btnDetail.Tag = movie;
+            btnDetail.Click += MovieCard_OpenDetailClick;
 
             Button btnBook = new Button();
-
-            btnBook.Text = "Đặt vé";
-            btnBook.BackColor = Color.FromArgb(37, 99, 235);
-
+            btnBook.Text = "Mua vé";
+            btnBook.BackColor = Color.FromArgb(220, 38, 38);
             btnBook.ForeColor = Color.White;
             btnBook.FlatStyle = FlatStyle.Flat;
             btnBook.FlatAppearance.BorderSize = 0;
-
-            btnBook.Font = new Font("Segoe UI", 10F, FontStyle.Bold);
-
+            btnBook.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
             btnBook.Cursor = Cursors.Hand;
-            btnBook.Location = new Point(25, 390);
-            btnBook.Size = new Size(290, 42);
-
+            btnBook.Location = new Point(173, 386);
+            btnBook.Size = new Size(142, 42);
             btnBook.Tag = movie;
-
             btnBook.Click += btnBookTicket_Click;
 
+            card.Click += MovieCard_OpenDetailClick;
+
+            card.Controls.Add(lblBadge);
             card.Controls.Add(picture);
             card.Controls.Add(lblName);
             card.Controls.Add(lblDuration);
             card.Controls.Add(lblGenre);
+            card.Controls.Add(btnDetail);
             card.Controls.Add(btnBook);
+            lblBadge.BringToFront();
 
             return card;
+        }
+
+        private void MovieCard_OpenDetailClick(object sender, EventArgs e)
+        {
+            Control control = sender as Control;
+            MovieModel selectedMovie = control != null ? control.Tag as MovieModel : null;
+            if (selectedMovie == null)
+                return;
+
+            FrmMovieDetail detailForm = new FrmMovieDetail(selectedMovie);
+            Hide();
+
+            detailForm.FormClosed += (s, args) =>
+            {
+                if (!IsDisposed)
+                    Show();
+            };
+
+            detailForm.Show();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            ClearMovieCards();
+            base.OnFormClosed(e);
         }
 
         private void btnBookTicket_Click(object sender, EventArgs e)

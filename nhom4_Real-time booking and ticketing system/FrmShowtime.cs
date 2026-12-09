@@ -33,7 +33,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
             lblMovieName.Text = _selectedMovie.Title;
 
-            picMovie.Image = null;
+            picMovie.Image = PosterHelper.LoadPosterImage(_selectedMovie, picMovie.Width, picMovie.Height);
 
             dtpShowDate.MinDate = DateTime.Today;
             dtpShowDate.Value = DateTime.Today;
@@ -218,6 +218,17 @@ namespace nhom4_Real_time_booking_and_ticketing_system
         private void btnBack_Click(object sender, EventArgs e)
         {
             Close();
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (picMovie != null && picMovie.Image != null)
+            {
+                Image img = picMovie.Image;
+                picMovie.Image = null;
+                img.Dispose();
+            }
+            base.OnFormClosed(e);
         }
     }
 }

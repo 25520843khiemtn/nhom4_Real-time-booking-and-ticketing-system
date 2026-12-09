@@ -24,6 +24,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
         private void FrmLogin_Load(object sender, EventArgs e)
         {
+            lblUsername.Text = "Tên đăng nhập hoặc Gmail";
             lblMessage.Text = "";
             LoadLastServerEndpoint();
         }

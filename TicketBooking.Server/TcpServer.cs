@@ -24,11 +24,24 @@ namespace TicketBooking.Server
         private BookingService _bookingService;
         private RequestHandler _requestHandler;
         private PeerSyncManager _peerSyncManager;
+        private PaymentQrManager _paymentQrManager;
+        private PaymentHttpServer _paymentHttpServer;
+        private RegistrationOtpManager _registrationOtpManager;
         private string _serverId = "Server-1";
         private readonly object _fileLock = new object();
         private bool _logFileErrorReported;
 
         private const string DefaultPeerAuthToken = "TicketBooking-Cluster-Sync-2026";
+
+        public int PaymentHttpPort
+        {
+            get { return _paymentHttpServer != null ? _paymentHttpServer.BoundPort : 0; }
+        }
+
+        public string PaymentBaseUrl
+        {
+            get { return _paymentHttpServer != null ? _paymentHttpServer.PublicBaseUrl : null; }
+        }
 
         public event Action<string> OnLog;
         public event Action<int> OnClientCountChanged;
@@ -54,9 +67,37 @@ namespace TicketBooking.Server
 
             // Nếu có chuỗi kết nối SQL Server -> dùng SqlBookingRepository (hỗ trợ Multi-Server khóa mức dòng)
             // Nếu để trống -> chạy tạm trên RAM để test nhanh
-            IBookingRepository repository = !string.IsNullOrWhiteSpace(sqlConnectionString)
-                ? (IBookingRepository)new SqlBookingRepository(sqlConnectionString.Trim())
-                : new InMemoryBookingRepository();
+            IBookingRepository repository;
+            if (!string.IsNullOrWhiteSpace(sqlConnectionString))
+            {
+                SqlBookingRepository sqlRepo = new SqlBookingRepository(sqlConnectionString.Trim());
+                repository = sqlRepo;
+
+                string autoRefreshSetting = ReadServerSetting("AutoRefreshStaleShowtimes", "true");
+                bool autoRefreshEnabled;
+                if (!bool.TryParse(autoRefreshSetting, out autoRefreshEnabled))
+                    autoRefreshEnabled = true;
+
+                if (autoRefreshEnabled)
+                {
+                    try
+                    {
+                        int refreshedCount = sqlRepo.RefreshStaleShowtimesToToday();
+                        if (refreshedCount > 0)
+                        {
+                            WriteLog($"[SHOWTIME_AUTO_REFRESH] Phát hiện toàn bộ suất chiếu đã qua ngày cũ -> đã tự động cập nhật {refreshedCount} suất chiếu sang lịch hôm nay/ngày mai/ngày kia.");
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        WriteLog($"[SHOWTIME_AUTO_REFRESH] Không thể kiểm tra/làm mới lịch chiếu SQL: {ex.Message}");
+                    }
+                }
+            }
+            else
+            {
+                repository = new InMemoryBookingRepository();
+            }
 
             string[] peers = string.IsNullOrWhiteSpace(peerEndpointsCsv)
                 ? new string[0]
@@ -83,7 +124,24 @@ namespace TicketBooking.Server
             _bookingService.OnLocalSeatChanged += HandleLocalSeatChanged;
             _bookingService.OnRemoteSeatSynced += BroadcastSeatUpdateToClients;
 
-            _requestHandler = new RequestHandler(_bookingService, _serverId, WriteLog, resolvedPeerToken);
+            _paymentQrManager = new PaymentQrManager(_bookingService, WriteLog);
+            _paymentQrManager.OnPaymentResolved += SendPaymentUpdateToClient;
+
+            int resolvedPaymentHttpPort = ResolvePaymentHttpPort(port);
+            string configuredPaymentBaseUrl = ReadServerSetting("PaymentPublicBaseUrl", string.Empty);
+            _paymentHttpServer = new PaymentHttpServer(_paymentQrManager, WriteLog);
+            _paymentHttpServer.Start(resolvedPaymentHttpPort, configuredPaymentBaseUrl);
+
+            _registrationOtpManager = new RegistrationOtpManager(_bookingService, new EmailOtpService(WriteLog), WriteLog);
+
+            _requestHandler = new RequestHandler(
+                _bookingService,
+                _serverId,
+                WriteLog,
+                resolvedPeerToken,
+                paymentQrManager: _paymentQrManager,
+                paymentBaseUrlProvider: () => _paymentHttpServer != null ? _paymentHttpServer.PublicBaseUrl : null,
+                registrationOtpManager: _registrationOtpManager);
 
             IPAddress ip = string.IsNullOrWhiteSpace(ipAddress) || ipAddress == "0.0.0.0"
                 ? IPAddress.Any
@@ -104,6 +162,7 @@ namespace TicketBooking.Server
         public void Stop()
         {
             if (_cts != null) _cts.Cancel();
+            if (_paymentHttpServer != null) _paymentHttpServer.Stop();
             if (_listener != null) _listener.Stop();
             if (_connectionManager != null) _connectionManager.ClearAll();
             OnClientCountChanged?.Invoke(0);
@@ -173,9 +232,17 @@ namespace TicketBooking.Server
             {
                 WriteLog($"[{remoteEndPoint}] Bắt tay TLS thất bại: {ex.Message}");
             }
+            catch (ObjectDisposedException) when (token.IsCancellationRequested)
+            {
+                // Server đang chủ động dừng -> bỏ qua lỗi đóng SslStream dự kiến.
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                // Server đang chủ động dừng.
+            }
             catch (IOException)
             {
-                if (session == null || (!session.IsPeer && !session.IsProbe))
+                if (!token.IsCancellationRequested && (session == null || (!session.IsPeer && !session.IsProbe)))
                 {
                     WriteLog($"Kết nối {remoteEndPoint} đã đóng.");
                 }
@@ -239,6 +306,37 @@ namespace TicketBooking.Server
             );
             string json = JsonConvert.SerializeObject(broadcastMsg);
             _connectionManager.Broadcast(json);
+        }
+
+        private void SendPaymentUpdateToClient(string connectionId, PaymentQrInfoModel result)
+        {
+            if (string.IsNullOrWhiteSpace(connectionId) || result == null || _connectionManager == null)
+                return;
+
+            ProtocolMessage pushMsg = ProtocolMessage.CreateResponse(
+                MessageTypes.PAYMENT_UPDATED,
+                Guid.NewGuid().ToString(),
+                ResponseStatus.SUCCESS,
+                result,
+                null,
+                _serverId
+            );
+            string json = JsonConvert.SerializeObject(pushMsg);
+            _connectionManager.SendToConnectionId(connectionId, json);
+        }
+
+        private static int ResolvePaymentHttpPort(int tcpPort)
+        {
+            if (tcpPort <= 0)
+                return 0;
+
+            string configured = ReadServerSetting("PaymentHttpPort", "0");
+            int parsed;
+            if (int.TryParse(configured, out parsed) && parsed > 0 && parsed <= 65535)
+                return parsed;
+
+            int derived = tcpPort + 1000;
+            return derived <= 65535 ? derived : 0;
         }
 
         private static string ResolvePeerAuthToken(string explicitToken)

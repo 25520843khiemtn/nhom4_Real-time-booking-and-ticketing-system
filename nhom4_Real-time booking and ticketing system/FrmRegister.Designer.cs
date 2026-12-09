@@ -32,6 +32,7 @@
             this.txtConfirmPassword = new System.Windows.Forms.TextBox();
             this.txtPassword = new System.Windows.Forms.TextBox();
             this.txtUsername = new System.Windows.Forms.TextBox();
+            this.txtEmail = new System.Windows.Forms.TextBox();
             this.txtFullName = new System.Windows.Forms.TextBox();
             this.btnRegister = new System.Windows.Forms.Button();
             this.lnkLogin = new System.Windows.Forms.LinkLabel();
@@ -39,6 +40,7 @@
             this.lblConfirmPassword = new System.Windows.Forms.Label();
             this.lblPassword = new System.Windows.Forms.Label();
             this.lblUsername = new System.Windows.Forms.Label();
+            this.lblEmail = new System.Windows.Forms.Label();
             this.lblFullName = new System.Windows.Forms.Label();
             this.lblTitle = new System.Windows.Forms.Label();
             this.stsMain = new System.Windows.Forms.StatusStrip();
@@ -54,6 +56,7 @@
             this.pnlRegisterCard.Controls.Add(this.txtConfirmPassword);
             this.pnlRegisterCard.Controls.Add(this.txtPassword);
             this.pnlRegisterCard.Controls.Add(this.txtUsername);
+            this.pnlRegisterCard.Controls.Add(this.txtEmail);
             this.pnlRegisterCard.Controls.Add(this.txtFullName);
             this.pnlRegisterCard.Controls.Add(this.btnRegister);
             this.pnlRegisterCard.Controls.Add(this.lnkLogin);
@@ -61,11 +64,12 @@
             this.pnlRegisterCard.Controls.Add(this.lblConfirmPassword);
             this.pnlRegisterCard.Controls.Add(this.lblPassword);
             this.pnlRegisterCard.Controls.Add(this.lblUsername);
+            this.pnlRegisterCard.Controls.Add(this.lblEmail);
             this.pnlRegisterCard.Controls.Add(this.lblFullName);
             this.pnlRegisterCard.Controls.Add(this.lblTitle);
-            this.pnlRegisterCard.Location = new System.Drawing.Point(244, 29);
+            this.pnlRegisterCard.Location = new System.Drawing.Point(244, 22);
             this.pnlRegisterCard.Name = "pnlRegisterCard";
-            this.pnlRegisterCard.Size = new System.Drawing.Size(390, 486);
+            this.pnlRegisterCard.Size = new System.Drawing.Size(390, 498);
             this.pnlRegisterCard.TabIndex = 0;
             // 
             // txtConfirmPassword
@@ -73,10 +77,10 @@
             this.txtConfirmPassword.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(16)))), ((int)(((byte)(24)))), ((int)(((byte)(39)))));
             this.txtConfirmPassword.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
             this.txtConfirmPassword.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(243)))), ((int)(((byte)(244)))), ((int)(((byte)(246)))));
-            this.txtConfirmPassword.Location = new System.Drawing.Point(45, 296);
+            this.txtConfirmPassword.Location = new System.Drawing.Point(45, 313);
             this.txtConfirmPassword.Name = "txtConfirmPassword";
             this.txtConfirmPassword.Size = new System.Drawing.Size(300, 25);
-            this.txtConfirmPassword.TabIndex = 11;
+            this.txtConfirmPassword.TabIndex = 5;
             this.txtConfirmPassword.UseSystemPasswordChar = true;
             // 
             // txtPassword
@@ -84,10 +88,10 @@
             this.txtPassword.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(16)))), ((int)(((byte)(24)))), ((int)(((byte)(39)))));
             this.txtPassword.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
             this.txtPassword.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(243)))), ((int)(((byte)(244)))), ((int)(((byte)(246)))));
-            this.txtPassword.Location = new System.Drawing.Point(45, 234);
+            this.txtPassword.Location = new System.Drawing.Point(45, 257);
             this.txtPassword.Name = "txtPassword";
             this.txtPassword.Size = new System.Drawing.Size(300, 25);
-            this.txtPassword.TabIndex = 10;
+            this.txtPassword.TabIndex = 4;
             this.txtPassword.UseSystemPasswordChar = true;
             // 
             // txtUsername
@@ -95,20 +99,30 @@
             this.txtUsername.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(16)))), ((int)(((byte)(24)))), ((int)(((byte)(39)))));
             this.txtUsername.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
             this.txtUsername.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(243)))), ((int)(((byte)(244)))), ((int)(((byte)(246)))));
-            this.txtUsername.Location = new System.Drawing.Point(45, 172);
+            this.txtUsername.Location = new System.Drawing.Point(45, 201);
             this.txtUsername.Name = "txtUsername";
             this.txtUsername.Size = new System.Drawing.Size(300, 25);
-            this.txtUsername.TabIndex = 9;
+            this.txtUsername.TabIndex = 3;
+            // 
+            // txtEmail
+            // 
+            this.txtEmail.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(16)))), ((int)(((byte)(24)))), ((int)(((byte)(39)))));
+            this.txtEmail.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
+            this.txtEmail.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(243)))), ((int)(((byte)(244)))), ((int)(((byte)(246)))));
+            this.txtEmail.Location = new System.Drawing.Point(45, 145);
+            this.txtEmail.Name = "txtEmail";
+            this.txtEmail.Size = new System.Drawing.Size(300, 25);
+            this.txtEmail.TabIndex = 2;
             // 
             // txtFullName
             // 
             this.txtFullName.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(16)))), ((int)(((byte)(24)))), ((int)(((byte)(39)))));
             this.txtFullName.BorderStyle = System.Windows.Forms.BorderStyle.FixedSingle;
             this.txtFullName.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(243)))), ((int)(((byte)(244)))), ((int)(((byte)(246)))));
-            this.txtFullName.Location = new System.Drawing.Point(45, 110);
+            this.txtFullName.Location = new System.Drawing.Point(45, 89);
             this.txtFullName.Name = "txtFullName";
             this.txtFullName.Size = new System.Drawing.Size(300, 25);
-            this.txtFullName.TabIndex = 8;
+            this.txtFullName.TabIndex = 1;
             // 
             // btnRegister
             // 
@@ -118,11 +132,11 @@
             this.btnRegister.FlatStyle = System.Windows.Forms.FlatStyle.Flat;
             this.btnRegister.Font = new System.Drawing.Font("Segoe UI", 10F, System.Drawing.FontStyle.Bold, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
             this.btnRegister.ForeColor = System.Drawing.Color.White;
-            this.btnRegister.Location = new System.Drawing.Point(45, 340);
+            this.btnRegister.Location = new System.Drawing.Point(45, 354);
             this.btnRegister.Name = "btnRegister";
             this.btnRegister.Size = new System.Drawing.Size(300, 42);
-            this.btnRegister.TabIndex = 7;
-            this.btnRegister.Text = "Đăng ký";
+            this.btnRegister.TabIndex = 6;
+            this.btnRegister.Text = "Đăng ký & Nhận mã Gmail";
             this.btnRegister.UseVisualStyleBackColor = false;
             this.btnRegister.Click += new System.EventHandler(this.btnRegister_Click);
             // 
@@ -131,67 +145,77 @@
             this.lnkLogin.ActiveLinkColor = System.Drawing.Color.FromArgb(((int)(((byte)(96)))), ((int)(((byte)(165)))), ((int)(((byte)(250)))));
             this.lnkLogin.LinkBehavior = System.Windows.Forms.LinkBehavior.HoverUnderline;
             this.lnkLogin.LinkColor = System.Drawing.Color.FromArgb(((int)(((byte)(96)))), ((int)(((byte)(165)))), ((int)(((byte)(250)))));
-            this.lnkLogin.Location = new System.Drawing.Point(45, 426);
+            this.lnkLogin.Location = new System.Drawing.Point(45, 456);
             this.lnkLogin.Name = "lnkLogin";
             this.lnkLogin.Size = new System.Drawing.Size(300, 24);
-            this.lnkLogin.TabIndex = 6;
+            this.lnkLogin.TabIndex = 7;
             this.lnkLogin.TabStop = true;
             this.lnkLogin.Text = "Đã có tài khoản? Đăng nhập";
             this.lnkLogin.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
             this.lnkLogin.VisitedLinkColor = System.Drawing.Color.FromArgb(((int)(((byte)(96)))), ((int)(((byte)(165)))), ((int)(((byte)(250)))));
+            this.lnkLogin.LinkClicked += new System.Windows.Forms.LinkLabelLinkClickedEventHandler(this.lnkLogin_LinkClicked);
             // 
             // lblMessage
             // 
             this.lblMessage.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(252)))), ((int)(((byte)(165)))), ((int)(((byte)(165)))));
-            this.lblMessage.Location = new System.Drawing.Point(45, 392);
+            this.lblMessage.Location = new System.Drawing.Point(45, 404);
             this.lblMessage.Name = "lblMessage";
-            this.lblMessage.Size = new System.Drawing.Size(300, 24);
-            this.lblMessage.TabIndex = 5;
-            this.lblMessage.Text = "Thông báo lỗi";
+            this.lblMessage.Size = new System.Drawing.Size(300, 44);
+            this.lblMessage.TabIndex = 13;
+            this.lblMessage.Text = "";
             this.lblMessage.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
             // 
             // lblConfirmPassword
             // 
             this.lblConfirmPassword.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(156)))), ((int)(((byte)(163)))), ((int)(((byte)(175)))));
-            this.lblConfirmPassword.Location = new System.Drawing.Point(45, 270);
+            this.lblConfirmPassword.Location = new System.Drawing.Point(45, 290);
             this.lblConfirmPassword.Name = "lblConfirmPassword";
-            this.lblConfirmPassword.Size = new System.Drawing.Size(300, 24);
-            this.lblConfirmPassword.TabIndex = 4;
+            this.lblConfirmPassword.Size = new System.Drawing.Size(300, 22);
+            this.lblConfirmPassword.TabIndex = 12;
             this.lblConfirmPassword.Text = "Xác nhận mật khẩu";
             // 
             // lblPassword
             // 
             this.lblPassword.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(156)))), ((int)(((byte)(163)))), ((int)(((byte)(175)))));
-            this.lblPassword.Location = new System.Drawing.Point(45, 208);
+            this.lblPassword.Location = new System.Drawing.Point(45, 234);
             this.lblPassword.Name = "lblPassword";
-            this.lblPassword.Size = new System.Drawing.Size(300, 24);
-            this.lblPassword.TabIndex = 3;
+            this.lblPassword.Size = new System.Drawing.Size(300, 22);
+            this.lblPassword.TabIndex = 11;
             this.lblPassword.Text = "Mật khẩu";
             // 
             // lblUsername
             // 
             this.lblUsername.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(156)))), ((int)(((byte)(163)))), ((int)(((byte)(175)))));
-            this.lblUsername.Location = new System.Drawing.Point(45, 146);
+            this.lblUsername.Location = new System.Drawing.Point(45, 178);
             this.lblUsername.Name = "lblUsername";
-            this.lblUsername.Size = new System.Drawing.Size(300, 24);
-            this.lblUsername.TabIndex = 2;
+            this.lblUsername.Size = new System.Drawing.Size(300, 22);
+            this.lblUsername.TabIndex = 10;
             this.lblUsername.Text = "Tên đăng nhập";
+            // 
+            // lblEmail
+            // 
+            this.lblEmail.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(156)))), ((int)(((byte)(163)))), ((int)(((byte)(175)))));
+            this.lblEmail.Location = new System.Drawing.Point(45, 122);
+            this.lblEmail.Name = "lblEmail";
+            this.lblEmail.Size = new System.Drawing.Size(300, 22);
+            this.lblEmail.TabIndex = 9;
+            this.lblEmail.Text = "Gmail xác thực (tenban@gmail.com)";
             // 
             // lblFullName
             // 
             this.lblFullName.ForeColor = System.Drawing.Color.FromArgb(((int)(((byte)(156)))), ((int)(((byte)(163)))), ((int)(((byte)(175)))));
-            this.lblFullName.Location = new System.Drawing.Point(45, 84);
+            this.lblFullName.Location = new System.Drawing.Point(45, 66);
             this.lblFullName.Name = "lblFullName";
-            this.lblFullName.Size = new System.Drawing.Size(300, 24);
-            this.lblFullName.TabIndex = 1;
+            this.lblFullName.Size = new System.Drawing.Size(300, 22);
+            this.lblFullName.TabIndex = 8;
             this.lblFullName.Text = "Họ và tên";
             // 
             // lblTitle
             // 
-            this.lblTitle.Font = new System.Drawing.Font("Segoe UI", 22F, System.Drawing.FontStyle.Bold, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
-            this.lblTitle.Location = new System.Drawing.Point(45, 24);
+            this.lblTitle.Font = new System.Drawing.Font("Segoe UI", 20F, System.Drawing.FontStyle.Bold, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
+            this.lblTitle.Location = new System.Drawing.Point(45, 18);
             this.lblTitle.Name = "lblTitle";
-            this.lblTitle.Size = new System.Drawing.Size(300, 48);
+            this.lblTitle.Size = new System.Drawing.Size(300, 42);
             this.lblTitle.TabIndex = 0;
             this.lblTitle.Text = "Tạo tài khoản";
             this.lblTitle.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
@@ -202,7 +226,7 @@
             this.stsMain.Items.AddRange(new System.Windows.Forms.ToolStripItem[] {
             this.tsslServer,
             this.tsslEndpoint});
-            this.stsMain.Location = new System.Drawing.Point(0, 522);
+            this.stsMain.Location = new System.Drawing.Point(0, 536);
             this.stsMain.Name = "stsMain";
             this.stsMain.Size = new System.Drawing.Size(878, 22);
             this.stsMain.SizingGrip = false;
@@ -228,7 +252,7 @@
             this.AcceptButton = this.btnRegister;
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.None;
             this.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(16)))), ((int)(((byte)(24)))), ((int)(((byte)(39)))));
-            this.ClientSize = new System.Drawing.Size(878, 544);
+            this.ClientSize = new System.Drawing.Size(878, 558);
             this.Controls.Add(this.stsMain);
             this.Controls.Add(this.pnlRegisterCard);
             this.Font = new System.Drawing.Font("Segoe UI", 10F, System.Drawing.FontStyle.Regular, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
@@ -252,6 +276,7 @@
 
         private System.Windows.Forms.Panel pnlRegisterCard;
         private System.Windows.Forms.Label lblFullName;
+        private System.Windows.Forms.Label lblEmail;
         private System.Windows.Forms.Label lblTitle;
         private System.Windows.Forms.Label lblPassword;
         private System.Windows.Forms.Label lblUsername;
@@ -259,6 +284,7 @@
         private System.Windows.Forms.Label lblMessage;
         private System.Windows.Forms.Label lblConfirmPassword;
         private System.Windows.Forms.Button btnRegister;
+        private System.Windows.Forms.TextBox txtEmail;
         private System.Windows.Forms.TextBox txtUsername;
         private System.Windows.Forms.TextBox txtFullName;
         private System.Windows.Forms.TextBox txtPassword;

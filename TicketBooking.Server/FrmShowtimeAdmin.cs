@@ -48,6 +48,87 @@ namespace TicketBooking.Server
             cboFilterMovie.SelectedIndexChanged += FilterChanged;
             cboFilterRoom.SelectedIndexChanged += FilterChanged;
             dtpFilterDate.ValueChanged += FilterChanged;
+
+            ApplyModernDarkTheme();
+        }
+
+        private void ApplyModernDarkTheme()
+        {
+            Text = "Quản lý suất chiếu — TicketBooking Server";
+            BackColor = ServerTheme.BgCanvas;
+            ForeColor = ServerTheme.TextPrimary;
+            StartPosition = FormStartPosition.CenterScreen;
+            DoubleBuffered = true;
+
+            lblTitle.Text = "●  QUẢN LÝ SUẤT CHIẾU";
+            lblTitle.ForeColor = ServerTheme.AccentCyan;
+            lblTitle.Font = new Font("Segoe UI", 15F, FontStyle.Bold);
+
+            Label[] mutedLabels = { lblFilterMovie, lblFilterDate, lblFilterRoom, lblMovie, lblRoom, lblStartDate, lblStartTime, lblPrice };
+            foreach (Label lbl in mutedLabels)
+            {
+                if (lbl != null)
+                {
+                    lbl.ForeColor = ServerTheme.TextSecondary;
+                    lbl.Font = new Font("Segoe UI", 8.5F, FontStyle.Bold);
+                }
+            }
+
+            pnlEdit.BackColor = ServerTheme.BgSurface;
+            pnlEdit.Paint += (s, e) =>
+            {
+                using (Pen borderPen = new Pen(ServerTheme.BorderSubtle, 1F))
+                {
+                    e.Graphics.DrawRectangle(borderPen, 0, 0, pnlEdit.Width - 1, pnlEdit.Height - 1);
+                }
+            };
+
+            lblEditTitle.ForeColor = ServerTheme.AccentCyan;
+            lblEditTitle.Font = new Font("Segoe UI", 10.5F, FontStyle.Bold);
+
+            ComboBox[] combos = { cboFilterMovie, cboFilterRoom, cboMovie, cboRoom };
+            foreach (ComboBox cb in combos)
+            {
+                if (cb != null)
+                {
+                    cb.BackColor = ServerTheme.BgInput;
+                    cb.ForeColor = ServerTheme.TextPrimary;
+                    cb.FlatStyle = FlatStyle.Flat;
+                }
+            }
+
+            nudPrice.BackColor = ServerTheme.BgInput;
+            nudPrice.ForeColor = ServerTheme.TextPrimary;
+            nudPrice.BorderStyle = BorderStyle.FixedSingle;
+
+            dgvShowtimes.BackgroundColor = ServerTheme.BgTerminal;
+            dgvShowtimes.BorderStyle = BorderStyle.FixedSingle;
+            dgvShowtimes.GridColor = ServerTheme.BorderSubtle;
+            dgvShowtimes.EnableHeadersVisualStyles = false;
+            dgvShowtimes.RowHeadersVisible = false;
+            dgvShowtimes.RowTemplate.Height = 32;
+            dgvShowtimes.ColumnHeadersHeight = 36;
+            dgvShowtimes.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single;
+            dgvShowtimes.ColumnHeadersDefaultCellStyle.BackColor = ServerTheme.BgCard;
+            dgvShowtimes.ColumnHeadersDefaultCellStyle.ForeColor = ServerTheme.AccentCyan;
+            dgvShowtimes.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9.5F, FontStyle.Bold);
+            dgvShowtimes.ColumnHeadersDefaultCellStyle.SelectionBackColor = ServerTheme.BgCard;
+            dgvShowtimes.DefaultCellStyle.BackColor = Color.FromArgb(15, 23, 42);
+            dgvShowtimes.DefaultCellStyle.ForeColor = ServerTheme.TextPrimary;
+            dgvShowtimes.DefaultCellStyle.SelectionBackColor = Color.FromArgb(14, 116, 144);
+            dgvShowtimes.DefaultCellStyle.SelectionForeColor = Color.White;
+            dgvShowtimes.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(20, 31, 53);
+            dgvShowtimes.AlternatingRowsDefaultCellStyle.ForeColor = ServerTheme.TextPrimary;
+
+            ServerTheme.StyleCyberButton(btnRefresh, Color.FromArgb(2, 132, 199), Color.FromArgb(3, 105, 161));
+            ServerTheme.StyleCyberButton(btnAdd, ServerTheme.AccentEmerald, Color.FromArgb(5, 150, 105));
+            ServerTheme.StyleCyberButton(btnUpdate, Color.FromArgb(79, 70, 229), Color.FromArgb(67, 56, 202));
+            ServerTheme.StyleCyberButton(btnDelete, ServerTheme.AccentRed, Color.FromArgb(220, 38, 38));
+            ServerTheme.StyleCyberButton(btnClear, Color.FromArgb(51, 65, 85), Color.FromArgb(71, 85, 105), ServerTheme.BorderSubtle);
+
+            stsMain.BackColor = ServerTheme.BgSurface;
+            tsslServer.ForeColor = ServerTheme.AccentEmerald;
+            tsslEndpoint.ForeColor = ServerTheme.TextSecondary;
         }
 
         private void FrmShowtimeAdmin_Load(object sender, EventArgs e)
