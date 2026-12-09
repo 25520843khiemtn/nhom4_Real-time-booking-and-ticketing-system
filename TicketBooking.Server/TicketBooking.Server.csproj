@@ -68,6 +68,7 @@
     <Compile Include="AiChatService.cs" />
     <Compile Include="BookingService.cs" />
     <Compile Include="ConnectionManager.cs" />
+    <Compile Include="EmailOtpService.cs" />
     <Compile Include="Form1.cs">
       <SubType>Form</SubType>
     </Compile>
@@ -82,9 +83,15 @@
     </Compile>
     <Compile Include="IBookingRepository.cs" />
     <Compile Include="InMemoryBookingRepository.cs" />
+    <Compile Include="ModernServerControls.cs">
+      <SubType>Component</SubType>
+    </Compile>
+    <Compile Include="PaymentHttpServer.cs" />
+    <Compile Include="PaymentQrManager.cs" />
     <Compile Include="PeerSyncManager.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="RegistrationOtpManager.cs" />
     <Compile Include="RequestHandler.cs" />
     <Compile Include="SqlBookingRepository.cs" />
     <Compile Include="TcpServer.cs" />

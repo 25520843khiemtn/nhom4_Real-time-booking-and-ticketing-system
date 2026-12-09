@@ -106,6 +106,30 @@ namespace TicketBooking.Server
             }
         }
 
+        public bool SendToConnectionId(string connectionId, string jsonLine)
+        {
+            if (string.IsNullOrWhiteSpace(connectionId)) return false;
+
+            ClientSession target = null;
+            lock (_lock)
+            {
+                _sessions.TryGetValue(connectionId, out target);
+            }
+
+            if (target == null) return false;
+
+            try
+            {
+                SendToClient(target, jsonLine);
+                return true;
+            }
+            catch
+            {
+                RemoveClient(connectionId);
+                return false;
+            }
+        }
+
         public void Broadcast(string jsonLine, string excludeConnectionId = null)
         {
             List<ClientSession> snapshot;

@@ -24,10 +24,32 @@ namespace TicketBooking.Server
 
         public bool Login(string username, string plainPassword, out string userId) { return _repo.ValidateLogin(username, plainPassword, out userId); }
         public bool Register(string username, string plainPassword, string fullName, out string errorMessage) { return _repo.RegisterUser(username, plainPassword, fullName, out errorMessage); }
+        public bool IsUsernameOrEmailTaken(string username, string email, out string reason) { return _repo.IsUsernameOrEmailTaken(username, email, out reason); }
+        public bool RegisterVerifiedUserWithHash(string username, string passwordHash, string fullName, string email, out string errorMessage) { return _repo.RegisterVerifiedUserWithHash(username, passwordHash, fullName, email, out errorMessage); }
         public List<MovieModel> GetMovies() { return _repo.GetMovies(); }
         public List<ShowtimeModel> GetShowtimes(int movieId) { return _repo.GetShowtimes(movieId); }
         public List<SeatModel> GetSeats(int showtimeId) { return _repo.GetSeats(showtimeId); }
         public List<TransactionModel> GetUserHistory(string userId) { return _repo.GetUserTransactions(userId); }
+
+        public bool GetShowtimeWithMovieTitle(int showtimeId, out ShowtimeModel showtime, out string movieTitle)
+        {
+            showtime = _repo.GetShowtimeById(showtimeId);
+            if (showtime == null)
+            {
+                movieTitle = null;
+                return false;
+            }
+
+            int targetMovieId = showtime.MovieId;
+            List<MovieModel> movies = _repo.GetMovies();
+            MovieModel matched = movies != null
+                ? movies.FirstOrDefault(m => m.MovieId == targetMovieId)
+                : null;
+            movieTitle = matched != null && !string.IsNullOrWhiteSpace(matched.Title)
+                ? matched.Title
+                : "Suất #" + showtimeId;
+            return true;
+        }
 
         public bool HoldSeat(string userId, int showtimeId, string seatId, out SeatModel resultSeat, out string message)
         {

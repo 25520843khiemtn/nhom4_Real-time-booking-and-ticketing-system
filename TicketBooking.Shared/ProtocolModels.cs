@@ -11,6 +11,8 @@ namespace TicketBooking.Shared
         public const string PING = "PING";
         public const string LOGIN = "LOGIN";
         public const string REGISTER = "REGISTER";
+        public const string REQUEST_REGISTER_OTP = "REQUEST_REGISTER_OTP";
+        public const string VERIFY_REGISTER_OTP = "VERIFY_REGISTER_OTP";
         public const string GET_MOVIES = "GET_MOVIES";
         public const string GET_SHOWTIMES = "GET_SHOWTIMES";
         public const string GET_SEATS = "GET_SEATS";
@@ -20,6 +22,12 @@ namespace TicketBooking.Shared
         public const string GET_HISTORY = "GET_HISTORY";
         public const string SEAT_UPDATED = "SEAT_UPDATED";
         public const string AI_CHAT = "AI_CHAT";
+
+        // Thanh toán xác nhận qua mã QR điện thoại
+        public const string CREATE_PAYMENT_QR = "CREATE_PAYMENT_QR";
+        public const string GET_PAYMENT_STATUS = "GET_PAYMENT_STATUS";
+        public const string CANCEL_PAYMENT_QR = "CANCEL_PAYMENT_QR";
+        public const string PAYMENT_UPDATED = "PAYMENT_UPDATED";
 
         // Protocol v2: Đồng bộ liên Server (Multi-Server)
         public const string SERVER_SYNC_SEAT = "SERVER_SYNC_SEAT";
@@ -103,6 +111,14 @@ namespace TicketBooking.Shared
         public string Username { get; set; }
         public string Password { get; set; }
         public string FullName { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string Email { get; set; }
+    }
+
+    public class VerifyRegisterOtpPayload
+    {
+        public string Email { get; set; }
+        public string OtpCode { get; set; }
     }
 
     public class MovieModel
@@ -111,6 +127,22 @@ namespace TicketBooking.Shared
         public string Title { get; set; }
         public int DurationMinutes { get; set; }
         public string Genre { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string Director { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string Cast { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string ReleaseDate { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string Language { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string AgeRating { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string AgeRatingDesc { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string Description { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public string PosterFile { get; set; }
     }
 
     public class ShowtimeModel
@@ -195,5 +227,49 @@ namespace TicketBooking.Shared
     public class AiChatPayload
     {
         public string Prompt { get; set; }
+    }
+
+    public static class PaymentQrStatus
+    {
+        public const string PENDING = "PENDING";
+        public const string PAID = "PAID";
+        public const string CANCELLED = "CANCELLED";
+        public const string FAILED = "FAILED";
+        public const string EXPIRED = "EXPIRED";
+    }
+
+    public class CreatePaymentQrPayload
+    {
+        public int ShowtimeId { get; set; }
+        public List<string> SeatIds { get; set; }
+    }
+
+    public class PaymentQrActionPayload
+    {
+        public string PaymentToken { get; set; }
+    }
+
+    public class PaymentQrInfoModel
+    {
+        public string PaymentToken { get; set; }
+        public string PaymentUrl { get; set; }
+        public string Status { get; set; }
+        public int ShowtimeId { get; set; }
+        public string MovieTitle { get; set; }
+        public string RoomName { get; set; }
+        public DateTime StartTime { get; set; }
+        public List<string> SeatIds { get; set; }
+        public decimal TotalPrice { get; set; }
+        public double RemainingSeconds { get; set; }
+        public string Message { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public TransactionModel Transaction { get; set; }
+        [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+        public List<SeatModel> Seats { get; set; }
+
+        public PaymentQrInfoModel()
+        {
+            SeatIds = new List<string>();
+        }
     }
 }

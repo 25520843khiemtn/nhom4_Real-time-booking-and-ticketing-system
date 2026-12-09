@@ -7,6 +7,8 @@ namespace TicketBooking.Server
     {
         bool ValidateLogin(string username, string plainPassword, out string userId);
         bool RegisterUser(string username, string plainPassword, string fullName, out string errorMessage);
+        bool IsUsernameOrEmailTaken(string username, string email, out string reason);
+        bool RegisterVerifiedUserWithHash(string username, string passwordHash, string fullName, string email, out string errorMessage);
         List<MovieModel> GetMovies();
         List<ShowtimeModel> GetShowtimes(int movieId);
         ShowtimeModel GetShowtimeById(int showtimeId);

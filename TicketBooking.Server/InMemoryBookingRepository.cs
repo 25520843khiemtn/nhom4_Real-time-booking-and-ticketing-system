@@ -8,7 +8,9 @@ namespace TicketBooking.Server
 {
     public class InMemoryBookingRepository : IBookingRepository
     {
-        private readonly Dictionary<string, string> _users = new Dictionary<string, string>();
+        private readonly Dictionary<string, string> _users = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _canonicalUsernames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _emailToUsername = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly List<MovieModel> _movies = new List<MovieModel>();
         private readonly List<ShowtimeModel> _showtimes = new List<ShowtimeModel>();
         private readonly List<SeatModel> _seats = new List<SeatModel>();
@@ -25,11 +27,42 @@ namespace TicketBooking.Server
         private void SeedSampleData()
         {
             _users["khiem"] = BCrypt.Net.BCrypt.HashPassword("123456");
+            _canonicalUsernames["khiem"] = "khiem";
             _users["hanh"] = BCrypt.Net.BCrypt.HashPassword("123456");
+            _canonicalUsernames["hanh"] = "hanh";
             _users["giang"] = BCrypt.Net.BCrypt.HashPassword("123456");
+            _canonicalUsernames["giang"] = "giang";
 
-            _movies.Add(new MovieModel { MovieId = 1, Title = "Lật Mặt 8: Vòng Tay Nắng", DurationMinutes = 135, Genre = "Hành động / Gia đình" });
-            _movies.Add(new MovieModel { MovieId = 2, Title = "Địa Đạo: Mặt Trời Trong Bóng Tối", DurationMinutes = 128, Genre = "Lịch sử / Chiến tranh" });
+            _movies.Add(new MovieModel
+            {
+                MovieId = 1,
+                Title = "Lật Mặt 8: Vòng Tay Nắng",
+                DurationMinutes = 135,
+                Genre = "Hành động / Gia đình",
+                Director = "Lý Hải",
+                Cast = "NSƯT Kim Phương, Long Đẹp Trai, NSƯT Tuyết Thu, Quách Ngọc Tuyên, Đoàn Thế Vinh, Hồ Đông Quan, Tín Nguyễn, Bảo Ngọc",
+                ReleaseDate = "30/04/2025",
+                Language = "Tiếng Việt - Phụ đề Tiếng Anh",
+                AgeRating = "T13",
+                AgeRatingDesc = "T13 - PHIM ĐƯỢC PHỔ BIẾN ĐẾN NGƯỜI XEM TỪ ĐỦ 13 TUỔI TRỞ LÊN (13+)",
+                Description = "Phim xoay quanh mâu thuẫn thế hệ giữa ba thế hệ trong một gia đình miền Trung nắng gió khi cậu con trai 17 tuổi nuôi ước mơ âm nhạc giữa những kỳ vọng thực tế của người cha.",
+                PosterFile = "movie_1.jpg"
+            });
+            _movies.Add(new MovieModel
+            {
+                MovieId = 2,
+                Title = "Địa Đạo: Mặt Trời Trong Bóng Tối",
+                DurationMinutes = 128,
+                Genre = "Lịch sử / Chiến tranh",
+                Director = "Bùi Thạc Chuyên",
+                Cast = "Thái Hòa, Quang Tuấn, Hồ Thu Anh, Diễm Hằng Lamoon, Anh Tú Wilson, NSƯT Cao Minh",
+                ReleaseDate = "04/04/2025",
+                Language = "Tiếng Việt - Phụ đề Tiếng Anh",
+                AgeRating = "T16",
+                AgeRatingDesc = "T16 - PHIM ĐƯỢC PHỔ BIẾN ĐẾN NGƯỜI XEM TỪ ĐỦ 16 TUỔI TRỞ LÊN (16+)",
+                Description = "Lấy bối cảnh năm 1967 tại Củ Chi, đội du kích 21 người do Bảy Theo chỉ huy bảo vệ nhóm tình báo chiến lược trong lòng địa đạo chằng chịt đầy hiểm nguy.",
+                PosterFile = "movie_2.jpg"
+            });
 
             _showtimes.Add(new ShowtimeModel { ShowtimeId = 101, MovieId = 1, RoomName = "Phòng 01", StartTime = DateTime.Today.AddHours(19), TicketPrice = 85000 });
             _showtimes.Add(new ShowtimeModel { ShowtimeId = 102, MovieId = 1, RoomName = "Phòng 02", StartTime = DateTime.Today.AddHours(21), TicketPrice = 95000 });
@@ -63,17 +96,34 @@ namespace TicketBooking.Server
             if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(plainPassword))
                 return false;
 
-            string normalizedUsername = username.Trim();
-            string storedHash;
+            string identifier = username.Trim();
+            string resolvedUsername = null;
+            string storedHash = null;
             lock (_ramLock)
             {
-                if (!_users.TryGetValue(normalizedUsername, out storedHash))
-                    return false;
+                if (_users.TryGetValue(identifier, out storedHash))
+                {
+                    string canonical;
+                    resolvedUsername = _canonicalUsernames.TryGetValue(identifier, out canonical) ? canonical : identifier;
+                }
+                else
+                {
+                    string mappedUsername;
+                    if (_emailToUsername.TryGetValue(identifier, out mappedUsername) &&
+                        _users.TryGetValue(mappedUsername, out storedHash))
+                    {
+                        resolvedUsername = mappedUsername;
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
             }
 
             if (BCrypt.Net.BCrypt.Verify(plainPassword, storedHash))
             {
-                userId = normalizedUsername;
+                userId = resolvedUsername;
                 return true;
             }
             return false;
@@ -98,6 +148,60 @@ namespace TicketBooking.Server
                     return false;
                 }
                 _users[normalizedUsername] = passwordHash;
+                _canonicalUsernames[normalizedUsername] = normalizedUsername;
+                return true;
+            }
+        }
+
+        public bool IsUsernameOrEmailTaken(string username, string email, out string reason)
+        {
+            reason = null;
+            string normalizedUsername = string.IsNullOrWhiteSpace(username) ? string.Empty : username.Trim();
+            string normalizedEmail = string.IsNullOrWhiteSpace(email) ? string.Empty : email.Trim().ToLowerInvariant();
+
+            lock (_ramLock)
+            {
+                if (!string.IsNullOrEmpty(normalizedUsername) && _users.ContainsKey(normalizedUsername))
+                {
+                    reason = "Tên đăng nhập đã tồn tại.";
+                    return true;
+                }
+                if (!string.IsNullOrEmpty(normalizedEmail) && _emailToUsername.ContainsKey(normalizedEmail))
+                {
+                    reason = "Địa chỉ Gmail này đã được đăng ký cho một tài khoản khác.";
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool RegisterVerifiedUserWithHash(string username, string passwordHash, string fullName, string email, out string errorMessage)
+        {
+            errorMessage = null;
+            if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(passwordHash) || string.IsNullOrWhiteSpace(email))
+            {
+                errorMessage = "Thiếu thông tin tài khoản hoặc email xác thực.";
+                return false;
+            }
+
+            string normalizedUsername = username.Trim();
+            string normalizedEmail = email.Trim().ToLowerInvariant();
+            lock (_ramLock)
+            {
+                if (_users.ContainsKey(normalizedUsername))
+                {
+                    errorMessage = "Tên đăng nhập đã tồn tại.";
+                    return false;
+                }
+                if (_emailToUsername.ContainsKey(normalizedEmail))
+                {
+                    errorMessage = "Địa chỉ Gmail này đã được đăng ký cho một tài khoản khác.";
+                    return false;
+                }
+
+                _users[normalizedUsername] = passwordHash;
+                _canonicalUsernames[normalizedUsername] = normalizedUsername;
+                _emailToUsername[normalizedEmail] = normalizedUsername;
                 return true;
             }
         }
@@ -385,12 +489,19 @@ namespace TicketBooking.Server
                 int rank = 1;
                 foreach (var item in movieStats)
                 {
+                    string extra = string.Empty;
+                    if (!string.IsNullOrWhiteSpace(item.Movie.Director))
+                        extra += " | Đạo diễn: " + BookingService.SanitizeAiContextText(item.Movie.Director);
+                    if (!string.IsNullOrWhiteSpace(item.Movie.AgeRating))
+                        extra += " | Độ tuổi: " + BookingService.SanitizeAiContextText(item.Movie.AgeRating);
+
                     sb.AppendLine(string.Format(
-                        "- Top {0}: \"{1}\" | Thể loại: {2} | {3} phút | Đã bán: {4} vé | Còn: {5} ghế | Giá: {6:N0}đ - {7:N0}đ",
+                        "- Top {0}: \"{1}\" | Thể loại: {2} | {3} phút{4} | Đã bán: {5} vé | Còn: {6} ghế | Giá: {7:N0}đ - {8:N0}đ",
                         rank++,
                         BookingService.SanitizeAiContextText(item.Movie.Title),
                         BookingService.SanitizeAiContextText(item.Movie.Genre),
                         item.Movie.DurationMinutes,
+                        extra,
                         item.SoldCount,
                         item.FreeCount,
                         item.MinPrice,

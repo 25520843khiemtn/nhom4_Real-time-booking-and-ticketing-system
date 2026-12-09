@@ -42,25 +42,40 @@ namespace TicketBooking.Server
             if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(plainPassword))
                 return false;
 
-            string normalizedUsername = username.Trim();
+            string identifier = username.Trim();
             using (SqlConnection conn = new SqlConnection(_connectionString))
             {
                 conn.Open();
-                string sql = "SELECT UserId, PasswordHash FROM Users WHERE Username = @Username";
-                using (SqlCommand cmd = new SqlCommand(sql, conn))
+                string sqlWithEmail = "SELECT TOP 1 UserId, PasswordHash FROM Users WHERE Username = @Identifier OR (Email IS NOT NULL AND LOWER(Email) = LOWER(@Identifier))";
+                try
                 {
-                    cmd.Parameters.AddWithValue("@Username", normalizedUsername);
-                    using (SqlDataReader reader = cmd.ExecuteReader())
+                    return TryVerifyLoginQuery(conn, sqlWithEmail, identifier, plainPassword, out userId);
+                }
+                catch (SqlException ex) when (ex.Number == 207)
+                {
+                    // Tương thích ngược nếu Database cũ chưa chạy script MIGRATE_ADD_EMAIL.sql
+                    string legacySql = "SELECT TOP 1 UserId, PasswordHash FROM Users WHERE Username = @Identifier";
+                    return TryVerifyLoginQuery(conn, legacySql, identifier, plainPassword, out userId);
+                }
+            }
+        }
+
+        private static bool TryVerifyLoginQuery(SqlConnection conn, string sql, string identifier, string plainPassword, out string userId)
+        {
+            userId = null;
+            using (SqlCommand cmd = new SqlCommand(sql, conn))
+            {
+                cmd.Parameters.AddWithValue("@Identifier", identifier);
+                using (SqlDataReader reader = cmd.ExecuteReader())
+                {
+                    if (reader.Read())
                     {
-                        if (reader.Read())
+                        string dbUserId = reader["UserId"].ToString();
+                        string hash = reader["PasswordHash"].ToString();
+                        if (BCrypt.Net.BCrypt.Verify(plainPassword, hash))
                         {
-                            string dbUserId = reader["UserId"].ToString();
-                            string hash = reader["PasswordHash"].ToString();
-                            if (BCrypt.Net.BCrypt.Verify(plainPassword, hash))
-                            {
-                                userId = dbUserId;
-                                return true;
-                            }
+                            userId = dbUserId;
+                            return true;
                         }
                     }
                 }
@@ -113,24 +128,172 @@ namespace TicketBooking.Server
             return true;
         }
 
+        public bool IsUsernameOrEmailTaken(string username, string email, out string reason)
+        {
+            reason = null;
+            string normalizedUsername = string.IsNullOrWhiteSpace(username) ? string.Empty : username.Trim();
+            string normalizedEmail = string.IsNullOrWhiteSpace(email) ? string.Empty : email.Trim().ToLowerInvariant();
+
+            using (SqlConnection conn = new SqlConnection(_connectionString))
+            {
+                conn.Open();
+
+                if (!string.IsNullOrEmpty(normalizedUsername))
+                {
+                    using (SqlCommand checkUserCmd = new SqlCommand("SELECT COUNT(1) FROM Users WHERE Username = @Username", conn))
+                    {
+                        checkUserCmd.Parameters.AddWithValue("@Username", normalizedUsername);
+                        if ((int)checkUserCmd.ExecuteScalar() > 0)
+                        {
+                            reason = "Tên đăng nhập đã tồn tại.";
+                            return true;
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(normalizedEmail))
+                {
+                    try
+                    {
+                        using (SqlCommand checkEmailCmd = new SqlCommand("SELECT COUNT(1) FROM Users WHERE Email IS NOT NULL AND LOWER(Email) = LOWER(@Email)", conn))
+                        {
+                            checkEmailCmd.Parameters.AddWithValue("@Email", normalizedEmail);
+                            if ((int)checkEmailCmd.ExecuteScalar() > 0)
+                            {
+                                reason = "Địa chỉ Gmail này đã được đăng ký cho một tài khoản khác.";
+                                return true;
+                            }
+                        }
+                    }
+                    catch (SqlException ex) when (ex.Number == 207)
+                    {
+                        reason = "Database chưa cập nhật cột Email. Vui lòng chạy file Database/MIGRATE_ADD_EMAIL.sql trong SQL Server Management Studio (SSMS).";
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        public bool RegisterVerifiedUserWithHash(string username, string passwordHash, string fullName, string email, out string errorMessage)
+        {
+            errorMessage = null;
+            if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(passwordHash) || string.IsNullOrWhiteSpace(email))
+            {
+                errorMessage = "Thiếu thông tin tài khoản hoặc email xác thực.";
+                return false;
+            }
+
+            string normalizedUsername = username.Trim();
+            string normalizedEmail = email.Trim().ToLowerInvariant();
+
+            using (SqlConnection conn = new SqlConnection(_connectionString))
+            {
+                conn.Open();
+
+                using (SqlCommand checkUserCmd = new SqlCommand("SELECT COUNT(1) FROM Users WHERE Username = @Username", conn))
+                {
+                    checkUserCmd.Parameters.AddWithValue("@Username", normalizedUsername);
+                    if ((int)checkUserCmd.ExecuteScalar() > 0)
+                    {
+                        errorMessage = "Tên đăng nhập đã tồn tại.";
+                        return false;
+                    }
+                }
+
+                try
+                {
+                    using (SqlCommand checkEmailCmd = new SqlCommand("SELECT COUNT(1) FROM Users WHERE Email IS NOT NULL AND LOWER(Email) = LOWER(@Email)", conn))
+                    {
+                        checkEmailCmd.Parameters.AddWithValue("@Email", normalizedEmail);
+                        if ((int)checkEmailCmd.ExecuteScalar() > 0)
+                        {
+                            errorMessage = "Địa chỉ Gmail này đã được đăng ký cho một tài khoản khác.";
+                            return false;
+                        }
+                    }
+
+                    string insertSql = "INSERT INTO Users (Username, PasswordHash, FullName, Email, IsEmailVerified) VALUES (@Username, @PasswordHash, @FullName, @Email, 1)";
+                    using (SqlCommand cmd = new SqlCommand(insertSql, conn))
+                    {
+                        cmd.Parameters.AddWithValue("@Username", normalizedUsername);
+                        cmd.Parameters.AddWithValue("@PasswordHash", passwordHash);
+                        cmd.Parameters.AddWithValue("@FullName", string.IsNullOrWhiteSpace(fullName) ? (object)DBNull.Value : fullName.Trim());
+                        cmd.Parameters.AddWithValue("@Email", normalizedEmail);
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+                catch (SqlException ex) when (ex.Number == 207)
+                {
+                    errorMessage = "Database chưa cập nhật cột Email. Vui lòng chạy file Database/MIGRATE_ADD_EMAIL.sql trong SQL Server Management Studio (SSMS).";
+                    return false;
+                }
+                catch (SqlException ex) when (ex.Number == 2627 || ex.Number == 2601)
+                {
+                    if (ex.Message != null && ex.Message.IndexOf("UX_Users_Email", StringComparison.OrdinalIgnoreCase) >= 0)
+                        errorMessage = "Địa chỉ Gmail này đã được đăng ký cho một tài khoản khác.";
+                    else
+                        errorMessage = "Tên đăng nhập hoặc Gmail đã tồn tại.";
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         public List<MovieModel> GetMovies()
         {
             List<MovieModel> list = new List<MovieModel>();
             using (SqlConnection conn = new SqlConnection(_connectionString))
             {
                 conn.Open();
-                using (SqlCommand cmd = new SqlCommand("SELECT MovieId, Title, DurationMinutes, Genre FROM Movies", conn))
-                using (SqlDataReader r = cmd.ExecuteReader())
+                string detailedSql = @"SELECT MovieId, Title, DurationMinutes, Genre,
+                                              Director, [Cast], ReleaseDate, [Language],
+                                              AgeRating, AgeRatingDesc, [Description], PosterFile
+                                       FROM Movies
+                                       ORDER BY MovieId ASC";
+                try
                 {
-                    while (r.Read())
+                    using (SqlCommand cmd = new SqlCommand(detailedSql, conn))
+                    using (SqlDataReader r = cmd.ExecuteReader())
                     {
-                        list.Add(new MovieModel
+                        while (r.Read())
                         {
-                            MovieId = Convert.ToInt32(r["MovieId"]),
-                            Title = r["Title"].ToString(),
-                            DurationMinutes = Convert.ToInt32(r["DurationMinutes"]),
-                            Genre = r["Genre"].ToString()
-                        });
+                            list.Add(new MovieModel
+                            {
+                                MovieId = Convert.ToInt32(r["MovieId"]),
+                                Title = r["Title"].ToString(),
+                                DurationMinutes = Convert.ToInt32(r["DurationMinutes"]),
+                                Genre = r["Genre"].ToString(),
+                                Director = r["Director"] == DBNull.Value ? null : r["Director"].ToString(),
+                                Cast = r["Cast"] == DBNull.Value ? null : r["Cast"].ToString(),
+                                ReleaseDate = r["ReleaseDate"] == DBNull.Value ? null : r["ReleaseDate"].ToString(),
+                                Language = r["Language"] == DBNull.Value ? null : r["Language"].ToString(),
+                                AgeRating = r["AgeRating"] == DBNull.Value ? null : r["AgeRating"].ToString(),
+                                AgeRatingDesc = r["AgeRatingDesc"] == DBNull.Value ? null : r["AgeRatingDesc"].ToString(),
+                                Description = r["Description"] == DBNull.Value ? null : r["Description"].ToString(),
+                                PosterFile = r["PosterFile"] == DBNull.Value ? null : r["PosterFile"].ToString()
+                            });
+                        }
+                    }
+                }
+                catch (SqlException ex) when (ex.Number == 207)
+                {
+                    // Tương thích ngược nếu Database cũ chưa chạy MIGRATE_ADD_MOVIE_DETAILS.sql
+                    using (SqlCommand cmd = new SqlCommand("SELECT MovieId, Title, DurationMinutes, Genre FROM Movies ORDER BY MovieId ASC", conn))
+                    using (SqlDataReader r = cmd.ExecuteReader())
+                    {
+                        while (r.Read())
+                        {
+                            list.Add(new MovieModel
+                            {
+                                MovieId = Convert.ToInt32(r["MovieId"]),
+                                Title = r["Title"].ToString(),
+                                DurationMinutes = Convert.ToInt32(r["DurationMinutes"]),
+                                Genre = r["Genre"].ToString()
+                            });
+                        }
                     }
                 }
             }
@@ -677,6 +840,24 @@ namespace TicketBooking.Server
         GROUP BY m.MovieId, m.Title, m.Genre, m.DurationMinutes
         ORDER BY VeDaBan DESC, m.MovieId ASC;";
 
+            string detailedMovieSql = @"
+        SELECT 
+            m.Title,
+            m.Genre,
+            m.DurationMinutes,
+            m.Director,
+            m.AgeRating,
+            m.[Language],
+            COUNT(CASE WHEN sr.Status = 2 THEN 1 END) AS VeDaBan,
+            COUNT(CASE WHEN sr.Status = 0 THEN 1 END) AS GheConTrong,
+            ISNULL(MIN(st.TicketPrice), 0) AS GiaThapNhat,
+            ISNULL(MAX(st.TicketPrice), 0) AS GiaCaoNhat
+        FROM Movies m
+        LEFT JOIN Showtimes st ON m.MovieId = st.MovieId
+        LEFT JOIN SeatReservations sr ON st.ShowtimeId = sr.ShowtimeId
+        GROUP BY m.MovieId, m.Title, m.Genre, m.DurationMinutes, m.Director, m.AgeRating, m.[Language]
+        ORDER BY VeDaBan DESC, m.MovieId ASC;";
+
             string showtimeSql = @"
         SELECT TOP 30
             m.Title,
@@ -695,22 +876,53 @@ namespace TicketBooking.Server
             using (var conn = new SqlConnection(_connectionString))
             {
                 conn.Open();
-                using (var cmd = new SqlCommand(movieSql, conn))
-                using (var reader = cmd.ExecuteReader())
+                try
                 {
-                    int rank = 1;
-                    while (reader.Read())
+                    using (var cmd = new SqlCommand(detailedMovieSql, conn))
+                    using (var reader = cmd.ExecuteReader())
                     {
-                        sb.AppendLine(string.Format(
-                            "- Top {0}: \"{1}\" | Thể loại: {2} | {3} phút | Đã bán: {4} vé | Còn: {5} ghế | Giá: {6:N0}đ - {7:N0}đ",
-                            rank++,
-                            BookingService.SanitizeAiContextText(reader["Title"].ToString()),
-                            BookingService.SanitizeAiContextText(reader["Genre"].ToString()),
-                            reader["DurationMinutes"],
-                            reader["VeDaBan"],
-                            reader["GheConTrong"],
-                            Convert.ToDecimal(reader["GiaThapNhat"]),
-                            Convert.ToDecimal(reader["GiaCaoNhat"])));
+                        int rank = 1;
+                        while (reader.Read())
+                        {
+                            string director = reader["Director"] == DBNull.Value ? string.Empty : BookingService.SanitizeAiContextText(reader["Director"].ToString());
+                            string ageRating = reader["AgeRating"] == DBNull.Value ? string.Empty : BookingService.SanitizeAiContextText(reader["AgeRating"].ToString());
+                            string extra = string.Empty;
+                            if (!string.IsNullOrEmpty(director)) extra += " | Đạo diễn: " + director;
+                            if (!string.IsNullOrEmpty(ageRating)) extra += " | Độ tuổi: " + ageRating;
+
+                            sb.AppendLine(string.Format(
+                                "- Top {0}: \"{1}\" | Thể loại: {2} | {3} phút{4} | Đã bán: {5} vé | Còn: {6} ghế | Giá: {7:N0}đ - {8:N0}đ",
+                                rank++,
+                                BookingService.SanitizeAiContextText(reader["Title"].ToString()),
+                                BookingService.SanitizeAiContextText(reader["Genre"].ToString()),
+                                reader["DurationMinutes"],
+                                extra,
+                                reader["VeDaBan"],
+                                reader["GheConTrong"],
+                                Convert.ToDecimal(reader["GiaThapNhat"]),
+                                Convert.ToDecimal(reader["GiaCaoNhat"])));
+                        }
+                    }
+                }
+                catch (SqlException ex) when (ex.Number == 207)
+                {
+                    using (var cmd = new SqlCommand(movieSql, conn))
+                    using (var reader = cmd.ExecuteReader())
+                    {
+                        int rank = 1;
+                        while (reader.Read())
+                        {
+                            sb.AppendLine(string.Format(
+                                "- Top {0}: \"{1}\" | Thể loại: {2} | {3} phút | Đã bán: {4} vé | Còn: {5} ghế | Giá: {6:N0}đ - {7:N0}đ",
+                                rank++,
+                                BookingService.SanitizeAiContextText(reader["Title"].ToString()),
+                                BookingService.SanitizeAiContextText(reader["Genre"].ToString()),
+                                reader["DurationMinutes"],
+                                reader["VeDaBan"],
+                                reader["GheConTrong"],
+                                Convert.ToDecimal(reader["GiaThapNhat"]),
+                                Convert.ToDecimal(reader["GiaCaoNhat"])));
+                        }
                     }
                 }
 
@@ -1003,6 +1215,60 @@ namespace TicketBooking.Server
                         SafeRollback(tx);
                         errorMessage = "Lỗi SQL khi xóa suất chiếu: " + ex.Message;
                         return false;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Nếu toàn bộ suất chiếu trong Database đều đã nằm trong quá khứ (MAX(StartTime) &lt; Hôm nay),
+        /// tự động tịnh tiến ngày chiếu lên bắt đầu từ Hôm nay (giữ nguyên giờ chiếu, tài khoản và giao dịch).
+        /// </summary>
+        public int RefreshStaleShowtimesToToday()
+        {
+            using (SqlConnection conn = new SqlConnection(_connectionString))
+            {
+                conn.Open();
+                using (SqlTransaction tx = conn.BeginTransaction(IsolationLevel.Serializable))
+                {
+                    try
+                    {
+                        string sql = @"
+DECLARE @today DATE = CAST(GETDATE() AS DATE);
+DECLARE @minDate DATE;
+DECLARE @maxDate DATE;
+
+SELECT @minDate = MIN(CAST(StartTime AS DATE)),
+       @maxDate = MAX(CAST(StartTime AS DATE))
+FROM Showtimes WITH (UPDLOCK, HOLDLOCK);
+
+IF @maxDate IS NOT NULL AND @maxDate < @today
+BEGIN
+    DECLARE @shiftDays INT = DATEDIFF(DAY, @minDate, @today);
+    IF @shiftDays > 0
+    BEGIN
+        UPDATE Showtimes
+        SET StartTime = DATEADD(DAY, @shiftDays, StartTime);
+        SELECT @@ROWCOUNT;
+        RETURN;
+    END
+END
+
+SELECT 0;";
+                        int updatedCount;
+                        using (SqlCommand cmd = new SqlCommand(sql, conn, tx))
+                        {
+                            object scalar = cmd.ExecuteScalar();
+                            updatedCount = scalar != null && scalar != DBNull.Value ? Convert.ToInt32(scalar) : 0;
+                        }
+
+                        tx.Commit();
+                        return updatedCount;
+                    }
+                    catch
+                    {
+                        SafeRollback(tx);
+                        throw;
                     }
                 }
             }

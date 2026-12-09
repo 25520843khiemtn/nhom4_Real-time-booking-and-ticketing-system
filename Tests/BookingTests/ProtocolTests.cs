@@ -106,7 +106,7 @@ public class ProtocolTests
     [Fact]
     public void Message_type_names_are_stable_unique_wire_tokens()
     {
-        var expected = new[] { "PING", "LOGIN", "REGISTER", "GET_MOVIES", "GET_SHOWTIMES", "GET_SEATS", "HOLD_SEAT", "CANCEL_HOLD", "BUY_TICKET", "GET_HISTORY", "SEAT_UPDATED", "AI_CHAT", "SERVER_SYNC_SEAT", "SERVER_HEARTBEAT" };
+        var expected = new[] { "PING", "LOGIN", "REGISTER", "REQUEST_REGISTER_OTP", "VERIFY_REGISTER_OTP", "GET_MOVIES", "GET_SHOWTIMES", "GET_SEATS", "HOLD_SEAT", "CANCEL_HOLD", "BUY_TICKET", "GET_HISTORY", "SEAT_UPDATED", "AI_CHAT", "CREATE_PAYMENT_QR", "GET_PAYMENT_STATUS", "CANCEL_PAYMENT_QR", "PAYMENT_UPDATED", "SERVER_SYNC_SEAT", "SERVER_HEARTBEAT" };
         var actual = typeof(MessageTypes).GetFields().Select(f => (string)f.GetRawConstantValue()).ToArray();
         Assert.Equal(expected.OrderBy(x => x), actual.OrderBy(x => x));
         Assert.Equal(actual.Length, actual.Distinct().Count());
@@ -127,5 +127,67 @@ public class ProtocolTests
         Assert.Equal("Lật Mặt 8", restoredTx.MovieTitle);
         Assert.Equal("Phòng 01", restoredTx.RoomName);
         Assert.Equal(start, restoredTx.StartTime);
+    }
+
+    [Fact]
+    public void Register_otp_payloads_roundtrip_over_json()
+    {
+        var regReq = new ProtocolMessage
+        {
+            MessageType = MessageTypes.REQUEST_REGISTER_OTP,
+            Data = JToken.FromObject(new RegisterPayload
+            {
+                Username = "nguyenvana",
+                Password = Base64Helper.Encode("secret123"),
+                FullName = "Nguyễn Văn A",
+                Email = "nguyenvana@gmail.com"
+            })
+        };
+        var restoredReg = JsonConvert.DeserializeObject<ProtocolMessage>(JsonConvert.SerializeObject(regReq)).GetData<RegisterPayload>();
+        Assert.Equal("nguyenvana", restoredReg.Username);
+        Assert.Equal("nguyenvana@gmail.com", restoredReg.Email);
+
+        var verifyReq = new ProtocolMessage
+        {
+            MessageType = MessageTypes.VERIFY_REGISTER_OTP,
+            Data = JToken.FromObject(new VerifyRegisterOtpPayload
+            {
+                Email = "nguyenvana@gmail.com",
+                OtpCode = "123456"
+            })
+        };
+        var restoredVerify = JsonConvert.DeserializeObject<ProtocolMessage>(JsonConvert.SerializeObject(verifyReq)).GetData<VerifyRegisterOtpPayload>();
+        Assert.Equal("nguyenvana@gmail.com", restoredVerify.Email);
+        Assert.Equal("123456", restoredVerify.OtpCode);
+    }
+
+    [Fact]
+    public void Movie_model_metadata_and_poster_roundtrip_over_json()
+    {
+        var movie = new MovieModel
+        {
+            MovieId = 1,
+            Title = "Lật Mặt 8: Vòng Tay Nắng",
+            DurationMinutes = 135,
+            Genre = "Hành động / Gia đình",
+            Director = "Lý Hải",
+            Cast = "NSƯT Kim Phương, Long Đẹp Trai",
+            ReleaseDate = "30/04/2025",
+            Language = "Tiếng Việt - Phụ đề Tiếng Anh",
+            AgeRating = "T13",
+            AgeRatingDesc = "T13 - PHIM ĐƯỢC PHỔ BIẾN ĐẾN NGƯỜI XEM TỪ ĐỦ 13 TUỔI TRỞ LÊN (13+)",
+            Description = "Nội dung tóm tắt phim.",
+            PosterFile = "movie_1.jpg"
+        };
+
+        var restored = JsonConvert.DeserializeObject<MovieModel>(JsonConvert.SerializeObject(movie));
+        Assert.Equal("Lý Hải", restored.Director);
+        Assert.Equal("NSƯT Kim Phương, Long Đẹp Trai", restored.Cast);
+        Assert.Equal("30/04/2025", restored.ReleaseDate);
+        Assert.Equal("Tiếng Việt - Phụ đề Tiếng Anh", restored.Language);
+        Assert.Equal("T13", restored.AgeRating);
+        Assert.Contains("13+", restored.AgeRatingDesc);
+        Assert.Equal("Nội dung tóm tắt phim.", restored.Description);
+        Assert.Equal("movie_1.jpg", restored.PosterFile);
     }
 }
