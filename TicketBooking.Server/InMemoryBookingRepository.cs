@@ -11,13 +11,17 @@ namespace TicketBooking.Server
         private readonly Dictionary<string, string> _users = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> _canonicalUsernames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, string> _emailToUsername = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _usernameToEmail = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _fullNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         private readonly List<MovieModel> _movies = new List<MovieModel>();
         private readonly List<ShowtimeModel> _showtimes = new List<ShowtimeModel>();
         private readonly List<SeatModel> _seats = new List<SeatModel>();
         private readonly List<TransactionModel> _transactions = new List<TransactionModel>();
+        private readonly List<MovieReviewModel> _reviews = new List<MovieReviewModel>();
         private readonly object _ramLock = new object();
         private int _nextTransactionId = 1000;
         private int _nextDetailId = 5000;
+        private int _nextReviewId = 1;
 
         public InMemoryBookingRepository()
         {
@@ -64,9 +68,10 @@ namespace TicketBooking.Server
                 PosterFile = "movie_2.jpg"
             });
 
-            _showtimes.Add(new ShowtimeModel { ShowtimeId = 101, MovieId = 1, RoomName = "Phòng 01", StartTime = DateTime.Today.AddHours(19), TicketPrice = 85000 });
-            _showtimes.Add(new ShowtimeModel { ShowtimeId = 102, MovieId = 1, RoomName = "Phòng 02", StartTime = DateTime.Today.AddHours(21), TicketPrice = 95000 });
-            _showtimes.Add(new ShowtimeModel { ShowtimeId = 201, MovieId = 2, RoomName = "Phòng IMAX", StartTime = DateTime.Today.AddHours(20), TicketPrice = 120000 });
+            DateTime seedBaseDate = DateTime.Now.Hour >= 18 ? DateTime.Today.AddDays(1) : DateTime.Today;
+            _showtimes.Add(new ShowtimeModel { ShowtimeId = 101, MovieId = 1, RoomName = "Phòng 01", StartTime = seedBaseDate.AddHours(19), TicketPrice = 85000 });
+            _showtimes.Add(new ShowtimeModel { ShowtimeId = 102, MovieId = 1, RoomName = "Phòng 02", StartTime = seedBaseDate.AddHours(21), TicketPrice = 95000 });
+            _showtimes.Add(new ShowtimeModel { ShowtimeId = 201, MovieId = 2, RoomName = "Phòng IMAX", StartTime = seedBaseDate.AddHours(20), TicketPrice = 120000 });
 
             int[] showIds = { 101, 102, 201 };
             string[] rows = { "A", "B", "C" };
@@ -139,6 +144,15 @@ namespace TicketBooking.Server
             }
 
             string normalizedUsername = username.Trim();
+            lock (_ramLock)
+            {
+                if (_users.ContainsKey(normalizedUsername))
+                {
+                    errorMessage = "Tên đăng nhập đã tồn tại.";
+                    return false;
+                }
+            }
+
             string passwordHash = BCrypt.Net.BCrypt.HashPassword(plainPassword);
             lock (_ramLock)
             {
@@ -202,6 +216,74 @@ namespace TicketBooking.Server
                 _users[normalizedUsername] = passwordHash;
                 _canonicalUsernames[normalizedUsername] = normalizedUsername;
                 _emailToUsername[normalizedEmail] = normalizedUsername;
+                _usernameToEmail[normalizedUsername] = normalizedEmail;
+                _fullNames[normalizedUsername] = string.IsNullOrWhiteSpace(fullName) ? normalizedUsername : fullName.Trim();
+                return true;
+            }
+        }
+
+        public bool TryGetUserByEmail(string email, out string username, out string fullName)
+        {
+            username = null;
+            fullName = null;
+            if (string.IsNullOrWhiteSpace(email)) return false;
+
+            string normalizedEmail = email.Trim().ToLowerInvariant();
+            lock (_ramLock)
+            {
+                string mappedUser;
+                if (!_emailToUsername.TryGetValue(normalizedEmail, out mappedUser))
+                    return false;
+
+                username = mappedUser;
+                string name;
+                fullName = _fullNames.TryGetValue(mappedUser, out name) ? name : mappedUser;
+                return true;
+            }
+        }
+
+        public bool UpdatePasswordHashByEmail(string email, string newPasswordHash, out string errorMessage)
+        {
+            errorMessage = null;
+            if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(newPasswordHash))
+            {
+                errorMessage = "Thiếu thông tin email hoặc mật khẩu mới.";
+                return false;
+            }
+
+            string normalizedEmail = email.Trim().ToLowerInvariant();
+            lock (_ramLock)
+            {
+                string mappedUser;
+                if (!_emailToUsername.TryGetValue(normalizedEmail, out mappedUser) || !_users.ContainsKey(mappedUser))
+                {
+                    errorMessage = "Không tìm thấy tài khoản gắn với địa chỉ Gmail này.";
+                    return false;
+                }
+
+                _users[mappedUser] = newPasswordHash;
+                return true;
+            }
+        }
+
+        public bool TryGetUserContactById(string userId, out string username, out string fullName, out string email)
+        {
+            username = null;
+            fullName = null;
+            email = null;
+            if (string.IsNullOrWhiteSpace(userId)) return false;
+
+            string key = userId.Trim();
+            lock (_ramLock)
+            {
+                if (!_users.ContainsKey(key)) return false;
+                string canonical;
+                username = _canonicalUsernames.TryGetValue(key, out canonical) ? canonical : key;
+                string name;
+                fullName = _fullNames.TryGetValue(username, out name) ? name : username;
+                string mail;
+                _usernameToEmail.TryGetValue(username, out mail);
+                email = mail;
                 return true;
             }
         }
@@ -312,6 +394,20 @@ namespace TicketBooking.Server
 
         public bool ExecuteBuyTransaction(string userId, int showtimeId, List<string> seatIds, decimal unitPrice, out TransactionModel transaction, out string errorMessage)
         {
+            OrderPricingBreakdown simple = new OrderPricingBreakdown();
+            List<string> normalized = BookingService.NormalizeDistinctSeatIds(seatIds);
+            foreach (string s in normalized)
+            {
+                simple.SeatPrices[s] = unitPrice;
+                simple.TicketSubtotal += unitPrice;
+            }
+            simple.FinalTotal = simple.TicketSubtotal;
+            simple.VoucherValid = true;
+            return ExecuteBuyTransaction(userId, showtimeId, normalized, simple, out transaction, out errorMessage);
+        }
+
+        public bool ExecuteBuyTransaction(string userId, int showtimeId, List<string> seatIds, OrderPricingBreakdown pricing, out TransactionModel transaction, out string errorMessage)
+        {
             transaction = null;
             errorMessage = null;
 
@@ -319,6 +415,12 @@ namespace TicketBooking.Server
             if (normalizedSeatIds.Count == 0)
             {
                 errorMessage = "Danh sách ghế thanh toán đang trống.";
+                return false;
+            }
+
+            if (pricing == null)
+            {
+                errorMessage = "Thông tin tính giá đơn hàng không hợp lệ.";
                 return false;
             }
 
@@ -353,10 +455,15 @@ namespace TicketBooking.Server
                     UserId = userId,
                     ShowtimeId = showtimeId,
                     BuyTime = DateTime.Now,
-                    TotalPrice = unitPrice * targetSeats.Count,
+                    TotalPrice = pricing.FinalTotal,
                     MovieTitle = movie != null ? movie.Title : null,
                     RoomName = show != null ? show.RoomName : null,
-                    StartTime = show != null ? show.StartTime : (DateTime?)null
+                    StartTime = show != null ? show.StartTime : (DateTime?)null,
+                    ComboSummary = pricing.ComboSummary,
+                    ComboTotal = pricing.ComboTotal,
+                    VoucherCode = pricing.AppliedVoucherCode,
+                    DiscountAmount = pricing.DiscountAmount,
+                    IsCheckedIn = false
                 };
 
                 foreach (SeatModel seat in targetSeats)
@@ -365,12 +472,18 @@ namespace TicketBooking.Server
                     seat.LockedBy = userId;
                     seat.UnlockTime = null;
 
+                    decimal seatPrice;
+                    if (!pricing.SeatPrices.TryGetValue(seat.SeatId, out seatPrice))
+                    {
+                        seatPrice = show != null ? CinemaPricingCatalog.CalculateSeatPrice(show.TicketPrice, seat.SeatId) : 0m;
+                    }
+
                     tx.Details.Add(new TransactionDetailModel
                     {
                         DetailId = ++_nextDetailId,
                         TransactionId = tx.TransactionId,
                         SeatId = seat.SeatId,
-                        UnitPrice = unitPrice
+                        UnitPrice = seatPrice
                     });
                 }
 
@@ -385,6 +498,265 @@ namespace TicketBooking.Server
             lock (_ramLock)
             {
                 return _transactions.Where(t => t.UserId == userId).OrderByDescending(t => t.BuyTime).ToList();
+            }
+        }
+
+        public TicketCheckInResultModel CheckInTicket(int transactionId, int? expectedShowtimeId, string staffName)
+        {
+            string safeStaff = string.IsNullOrWhiteSpace(staffName) ? "Server Console" : staffName.Trim();
+            lock (_ramLock)
+            {
+                TransactionModel tx = _transactions.FirstOrDefault(t => t.TransactionId == transactionId);
+                if (tx == null)
+                {
+                    return new TicketCheckInResultModel
+                    {
+                        Status = TicketCheckInStatus.NOT_FOUND,
+                        TransactionId = transactionId,
+                        Message = $"Không tìm thấy vé với mã giao dịch #GD{transactionId}."
+                    };
+                }
+
+                if (expectedShowtimeId.HasValue && tx.ShowtimeId != expectedShowtimeId.Value)
+                {
+                    return new TicketCheckInResultModel
+                    {
+                        Status = TicketCheckInStatus.SHOWTIME_MISMATCH,
+                        TransactionId = tx.TransactionId,
+                        Message = $"Mã QR không khớp suất chiếu của giao dịch #GD{tx.TransactionId}."
+                    };
+                }
+
+                string customerName;
+                if (!_fullNames.TryGetValue(tx.UserId ?? string.Empty, out customerName) || string.IsNullOrWhiteSpace(customerName))
+                    customerName = tx.UserId ?? "Khách hàng";
+
+                string seatsDisplay = tx.Details != null && tx.Details.Count > 0
+                    ? string.Join(", ", tx.Details.Select(d => CinemaPricingCatalog.FormatSeatWithTier(d.SeatId)))
+                    : "-";
+
+                if (tx.IsCheckedIn)
+                {
+                    return new TicketCheckInResultModel
+                    {
+                        Status = TicketCheckInStatus.ALREADY_USED,
+                        TransactionId = tx.TransactionId,
+                        CustomerName = customerName,
+                        MovieTitle = tx.MovieTitle ?? ("Suất #" + tx.ShowtimeId),
+                        RoomName = tx.RoomName ?? "-",
+                        StartTime = tx.StartTime,
+                        SeatsDisplay = seatsDisplay,
+                        ComboSummary = tx.ComboSummary,
+                        TotalPrice = tx.TotalPrice,
+                        CheckedInAt = tx.CheckedInAt,
+                        CheckedInBy = tx.CheckedInBy,
+                        Message = $"CẢNH BÁO: Vé #GD{tx.TransactionId} ĐÃ ĐƯỢC SỬ DỤNG lúc {tx.CheckedInAt:HH:mm:ss dd/MM/yyyy} bởi {tx.CheckedInBy ?? "Nhân viên"}!"
+                    };
+                }
+
+                tx.IsCheckedIn = true;
+                tx.CheckedInAt = DateTime.Now;
+                tx.CheckedInBy = safeStaff;
+
+                return new TicketCheckInResultModel
+                {
+                    Status = TicketCheckInStatus.VALID_CHECKED_IN,
+                    TransactionId = tx.TransactionId,
+                    CustomerName = customerName,
+                    MovieTitle = tx.MovieTitle ?? ("Suất #" + tx.ShowtimeId),
+                    RoomName = tx.RoomName ?? "-",
+                    StartTime = tx.StartTime,
+                    SeatsDisplay = seatsDisplay,
+                    ComboSummary = tx.ComboSummary,
+                    TotalPrice = tx.TotalPrice,
+                    CheckedInAt = tx.CheckedInAt,
+                    CheckedInBy = tx.CheckedInBy,
+                    Message = $"VÉ HỢP LỆ! Đã xác nhận vào rạp cho #GD{tx.TransactionId} ({seatsDisplay})."
+                };
+            }
+        }
+
+        private bool HasUserPurchasedMovieLocked(string userId, int movieId)
+        {
+            if (string.IsNullOrWhiteSpace(userId)) return false;
+            HashSet<int> showtimeIds = new HashSet<int>(_showtimes.Where(s => s.MovieId == movieId).Select(s => s.ShowtimeId));
+            return _transactions.Any(t => string.Equals(t.UserId, userId, StringComparison.OrdinalIgnoreCase) && showtimeIds.Contains(t.ShowtimeId));
+        }
+
+        public MovieReviewSummaryModel GetMovieReviews(int movieId, string currentUserId)
+        {
+            lock (_ramLock)
+            {
+                List<MovieReviewModel> list = _reviews
+                    .Where(r => r.MovieId == movieId)
+                    .OrderByDescending(r => r.UpdatedAt)
+                    .Select(r => new MovieReviewModel
+                    {
+                        ReviewId = r.ReviewId,
+                        MovieId = r.MovieId,
+                        UserId = r.UserId,
+                        Username = r.Username,
+                        FullName = r.FullName,
+                        Rating = r.Rating,
+                        Comment = r.Comment,
+                        HasPurchasedTicket = HasUserPurchasedMovieLocked(r.UserId, movieId),
+                        CreatedAt = r.CreatedAt,
+                        UpdatedAt = r.UpdatedAt
+                    })
+                    .ToList();
+
+                double avg = list.Count > 0 ? Math.Round(list.Average(r => r.Rating), 1) : 0.0;
+                return new MovieReviewSummaryModel
+                {
+                    MovieId = movieId,
+                    AverageRating = avg,
+                    ReviewCount = list.Count,
+                    UserHasPurchased = HasUserPurchasedMovieLocked(currentUserId, movieId),
+                    Reviews = list
+                };
+            }
+        }
+
+        public bool AddOrUpdateMovieReview(string userId, int movieId, int rating, string comment, out MovieReviewModel savedReview, out string errorMessage)
+        {
+            savedReview = null;
+            errorMessage = null;
+
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                errorMessage = "Vui lòng đăng nhập để gửi đánh giá.";
+                return false;
+            }
+            if (rating < 1 || rating > 5)
+            {
+                errorMessage = "Điểm đánh giá phải từ 1 đến 5 sao.";
+                return false;
+            }
+
+            string cleanComment = string.IsNullOrWhiteSpace(comment) ? string.Empty : comment.Trim();
+            if (cleanComment.Length > 1000)
+                cleanComment = cleanComment.Substring(0, 1000);
+
+            lock (_ramLock)
+            {
+                if (!_movies.Any(m => m.MovieId == movieId))
+                {
+                    errorMessage = "Phim không tồn tại.";
+                    return false;
+                }
+
+                string canonical;
+                string username = _canonicalUsernames.TryGetValue(userId, out canonical) ? canonical : userId;
+                string fullName;
+                if (!_fullNames.TryGetValue(username, out fullName) || string.IsNullOrWhiteSpace(fullName))
+                    fullName = username;
+
+                DateTime now = DateTime.Now;
+                MovieReviewModel existing = _reviews.FirstOrDefault(r => r.MovieId == movieId && string.Equals(r.UserId, userId, StringComparison.OrdinalIgnoreCase));
+                if (existing != null)
+                {
+                    existing.Rating = rating;
+                    existing.Comment = cleanComment;
+                    existing.UpdatedAt = now;
+                    existing.FullName = fullName;
+                    existing.HasPurchasedTicket = HasUserPurchasedMovieLocked(userId, movieId);
+                    savedReview = existing;
+                }
+                else
+                {
+                    MovieReviewModel created = new MovieReviewModel
+                    {
+                        ReviewId = _nextReviewId++,
+                        MovieId = movieId,
+                        UserId = userId,
+                        Username = username,
+                        FullName = fullName,
+                        Rating = rating,
+                        Comment = cleanComment,
+                        HasPurchasedTicket = HasUserPurchasedMovieLocked(userId, movieId),
+                        CreatedAt = now,
+                        UpdatedAt = now
+                    };
+                    _reviews.Add(created);
+                    savedReview = created;
+                }
+
+                return true;
+            }
+        }
+
+        public RevenueDashboardModel GetRevenueReport()
+        {
+            lock (_ramLock)
+            {
+                RevenueDashboardModel report = new RevenueDashboardModel();
+                report.TotalTransactions = _transactions.Count;
+                report.CheckedInTransactions = _transactions.Count(t => t.IsCheckedIn);
+                report.TotalRevenue = _transactions.Sum(t => t.TotalPrice);
+                report.ComboRevenue = _transactions.Sum(t => t.ComboTotal);
+                report.TotalDiscount = _transactions.Sum(t => t.DiscountAmount);
+                report.TicketRevenue = _transactions.Sum(t => t.Details != null ? t.Details.Sum(d => d.UnitPrice) : 0m);
+                report.TotalTicketsSold = _transactions.Sum(t => t.Details != null ? t.Details.Count : 0);
+
+                int totalSeatsAll = _seats.Count;
+                int soldSeatsAll = _seats.Count(s => s.Status == SeatStatus.Sold);
+                report.OverallOccupancyPercent = totalSeatsAll > 0 ? Math.Round(soldSeatsAll * 100.0 / totalSeatsAll, 1) : 0.0;
+
+                // Top phim doanh thu
+                Dictionary<int, MovieRevenueStat> movieMap = new Dictionary<int, MovieRevenueStat>();
+                foreach (TransactionModel tx in _transactions)
+                {
+                    ShowtimeModel show = _showtimes.FirstOrDefault(s => s.ShowtimeId == tx.ShowtimeId);
+                    int mId = show != null ? show.MovieId : 0;
+                    string title = !string.IsNullOrWhiteSpace(tx.MovieTitle) ? tx.MovieTitle : ("Phim #" + mId);
+                    MovieRevenueStat stat;
+                    if (!movieMap.TryGetValue(mId, out stat))
+                    {
+                        stat = new MovieRevenueStat { MovieId = mId, MovieTitle = title };
+                        movieMap[mId] = stat;
+                    }
+                    stat.TicketsSold += tx.Details != null ? tx.Details.Count : 0;
+                    stat.Revenue += tx.TotalPrice;
+                }
+                report.TopMovies = movieMap.Values.OrderByDescending(x => x.Revenue).Take(6).ToList();
+
+                // Doanh thu theo ngày (7 ngày gần nhất)
+                DateTime startDay = DateTime.Today.AddDays(-6);
+                for (int i = 0; i < 7; i++)
+                {
+                    DateTime day = startDay.AddDays(i);
+                    List<TransactionModel> dayTxs = _transactions.Where(t => t.BuyTime.Date == day).ToList();
+                    report.DailyRevenues.Add(new DailyRevenueStat
+                    {
+                        Date = day,
+                        TicketRevenue = dayTxs.Sum(t => t.Details != null ? t.Details.Sum(d => d.UnitPrice) : 0m),
+                        ComboRevenue = dayTxs.Sum(t => t.ComboTotal),
+                        TotalRevenue = dayTxs.Sum(t => t.TotalPrice),
+                        TransactionsCount = dayTxs.Count
+                    });
+                }
+
+                // Tỷ lệ lấp đầy từng phòng
+                foreach (IGrouping<string, ShowtimeModel> grp in _showtimes.GroupBy(s => s.RoomName ?? "Phòng"))
+                {
+                    HashSet<int> showIds = new HashSet<int>(grp.Select(s => s.ShowtimeId));
+                    int totalRoomSeats = _seats.Count(s => showIds.Contains(s.ShowtimeId));
+                    int soldRoomSeats = _seats.Count(s => showIds.Contains(s.ShowtimeId) && s.Status == SeatStatus.Sold);
+                    report.RoomStats.Add(new RoomOccupancyStat
+                    {
+                        RoomName = grp.Key,
+                        TotalSeats = totalRoomSeats,
+                        SoldSeats = soldRoomSeats,
+                        OccupancyPercent = totalRoomSeats > 0 ? Math.Round(soldRoomSeats * 100.0 / totalRoomSeats, 1) : 0.0
+                    });
+                }
+
+                report.RecentTransactions = _transactions
+                    .OrderByDescending(t => t.BuyTime)
+                    .Take(100)
+                    .ToList();
+
+                return report;
             }
         }
 

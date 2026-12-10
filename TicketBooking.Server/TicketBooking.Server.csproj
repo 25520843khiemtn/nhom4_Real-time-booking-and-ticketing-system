@@ -75,17 +75,30 @@
     <Compile Include="Form1.Designer.cs">
       <DependentUpon>Form1.cs</DependentUpon>
     </Compile>
+    <Compile Include="FrmClusterMonitor.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FrmRevenueDashboard.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="FrmShowtimeAdmin.cs">
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="FrmShowtimeAdmin.Designer.cs">
       <DependentUpon>FrmShowtimeAdmin.cs</DependentUpon>
     </Compile>
+    <Compile Include="FrmStressTestSimulator.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FrmTicketCheckin.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="IBookingRepository.cs" />
     <Compile Include="InMemoryBookingRepository.cs" />
     <Compile Include="ModernServerControls.cs">
       <SubType>Component</SubType>
     </Compile>
+    <Compile Include="MovieChatHub.cs" />
     <Compile Include="PaymentHttpServer.cs" />
     <Compile Include="PaymentQrManager.cs" />
     <Compile Include="PeerSyncManager.cs" />

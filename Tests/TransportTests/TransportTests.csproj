@@ -16,6 +16,7 @@
     <PackageReference Include="System.Data.SqlClient" Version="4.9.0" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../TicketBooking.Shared/CinemaPricingCatalog.cs" Link="Production/CinemaPricingCatalog.cs" />
     <Compile Include="../../TicketBooking.Shared/ProtocolModels.cs" Link="Production/ProtocolModels.cs" />
     <Compile Include="../../TicketBooking.Shared/QrCodeEncoder.cs" Link="Production/QrCodeEncoder.cs" />
     <Compile Include="../../TicketBooking.Shared/TlsValidationHelper.cs" Link="Production/TlsValidationHelper.cs" />
@@ -25,6 +26,7 @@
     <Compile Include="../../TicketBooking.Server/SqlBookingRepository.cs" Link="Production/SqlBookingRepository.cs" />
     <Compile Include="../../TicketBooking.Server/RequestHandler.cs" Link="Production/RequestHandler.cs" />
     <Compile Include="../../TicketBooking.Server/AiChatService.cs" Link="Production/AiChatService.cs" />
+    <Compile Include="../../TicketBooking.Server/MovieChatHub.cs" Link="Production/MovieChatHub.cs" />
     <Compile Include="../../TicketBooking.Server/ConnectionManager.cs" Link="Production/ConnectionManager.cs" />
     <Compile Include="../../TicketBooking.Server/TcpServer.cs" Link="Production/TcpServer.cs" />
     <Compile Include="../../TicketBooking.Server/PeerSyncManager.cs" Link="Production/PeerSyncManager.cs" />

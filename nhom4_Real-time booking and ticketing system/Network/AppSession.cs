@@ -149,26 +149,35 @@ namespace nhom4_Real_time_booking_and_ticketing_system.Network
                             Port = port
                         }, true);
 
-                        Action ok = Reconnected;
-                        if (ok != null) ok();
+                        // Tách lời gọi Reconnected ra khỏi khối catch Dispose để lỗi UI subscriber không hủy kết nối mới
+                        SafeInvokeEvent(Reconnected);
                         return;
                     }
                     catch
                     {
-                        if (c != null) c.Dispose();   // thất bại -> thử lại vòng sau
+                        if (c != null && !ReferenceEquals(c, Connection))
+                            c.Dispose();   // chỉ dispose nếu chưa được gán thành Connection chính thức
                     }
                 }
 
                 if (gen == _generation)
                 {
                     ServerSession.Set(null, false);
-                    Action fail = ReconnectFailed;
-                    if (fail != null) fail();
+                    SafeInvokeEvent(ReconnectFailed);
                 }
             }
             finally
             {
                 Interlocked.Exchange(ref _reconnecting, 0);
+            }
+        }
+
+        private static void SafeInvokeEvent(Action handler)
+        {
+            if (handler == null) return;
+            foreach (Delegate d in handler.GetInvocationList())
+            {
+                try { ((Action)d)(); } catch { }
             }
         }
     }

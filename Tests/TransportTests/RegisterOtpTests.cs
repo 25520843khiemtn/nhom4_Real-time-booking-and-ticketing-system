@@ -14,6 +14,8 @@ public class RegisterOtpTests
     private sealed class FakeEmailSender : IEmailSender
     {
         public readonly List<(string To, string FullName, string Username, string OtpCode)> Sent = new();
+        public readonly List<(string To, string FullName, string Username, string OtpCode)> SentResetOtps = new();
+        public readonly List<TicketEmailModel> SentTickets = new();
         public bool ShouldFail { get; set; }
         public bool UsedDevLogFallback { get; set; }
 
@@ -39,6 +41,40 @@ public class RegisterOtpTests
                 Success = true,
                 UsedDevLogFallback = UsedDevLogFallback
             });
+        }
+
+        public Task<EmailSendResult> SendPasswordResetOtpAsync(
+            string toEmail,
+            string fullName,
+            string username,
+            string otpCode,
+            int expiresInSeconds)
+        {
+            if (ShouldFail)
+            {
+                return Task.FromResult(new EmailSendResult
+                {
+                    Success = false,
+                    ErrorMessage = "SMTP giả lập lỗi kết nối."
+                });
+            }
+
+            SentResetOtps.Add((toEmail, fullName, username, otpCode));
+            return Task.FromResult(new EmailSendResult
+            {
+                Success = true,
+                UsedDevLogFallback = UsedDevLogFallback
+            });
+        }
+
+        public Task<EmailSendResult> SendElectronicTicketAsync(TicketEmailModel ticket)
+        {
+            if (ShouldFail)
+            {
+                return Task.FromResult(new EmailSendResult { Success = false, ErrorMessage = "SMTP lỗi." });
+            }
+            SentTickets.Add(ticket);
+            return Task.FromResult(new EmailSendResult { Success = true });
         }
     }
 
@@ -289,5 +325,131 @@ public class RegisterOtpTests
             out string pass2));
         Assert.Equal("nhom4.demo@gmail.com", email2);
         Assert.Equal("1234567890123456", pass2);
+    }
+
+    [Fact]
+    public void Forgot_password_otp_flow_resets_password_and_invalidates_old_password()
+    {
+        var (handler, emailSender, _, _) = CreateSut(out _);
+
+        // 1. Từ chối Gmail chưa từng đăng ký
+        var unknown = Send(handler, MessageTypes.REQUEST_RESET_PASSWORD_OTP, new RequestResetPasswordOtpPayload
+        {
+            Email = "khongtontai@gmail.com"
+        });
+        Assert.Equal(ResponseStatus.ERROR, unknown.Status);
+        Assert.Empty(emailSender.SentResetOtps);
+
+        // 2. Đăng ký thành công tài khoản có Gmail
+        Assert.Equal(ResponseStatus.SUCCESS, Send(handler, MessageTypes.REQUEST_REGISTER_OTP, new RegisterPayload
+        {
+            Username = "resetuser",
+            Password = Base64Helper.Encode("OldPass123"),
+            FullName = "Nguyễn Reset",
+            Email = "resetuser@gmail.com"
+        }).Status);
+        Assert.Equal(ResponseStatus.SUCCESS, Send(handler, MessageTypes.VERIFY_REGISTER_OTP, new VerifyRegisterOtpPayload
+        {
+            Email = "resetuser@gmail.com",
+            OtpCode = emailSender.Sent[0].OtpCode
+        }).Status);
+
+        // 3. Yêu cầu OTP quên mật khẩu
+        var resetReq = Send(handler, MessageTypes.REQUEST_RESET_PASSWORD_OTP, new RequestResetPasswordOtpPayload
+        {
+            Email = "ResetUser@Gmail.com"
+        });
+        Assert.Equal(ResponseStatus.SUCCESS, resetReq.Status);
+        var sentReset = Assert.Single(emailSender.SentResetOtps);
+        Assert.Equal("resetuser@gmail.com", sentReset.To);
+        Assert.Equal(6, sentReset.OtpCode.Length);
+
+        // 4. Nhập sai OTP -> bị từ chối
+        string wrongOtp = sentReset.OtpCode == "111111" ? "222222" : "111111";
+        var wrongResp = Send(handler, MessageTypes.RESET_PASSWORD_WITH_OTP, new ResetPasswordWithOtpPayload
+        {
+            Email = "resetuser@gmail.com",
+            OtpCode = wrongOtp,
+            NewPassword = Base64Helper.Encode("NewPass456")
+        });
+        Assert.Equal(ResponseStatus.ERROR, wrongResp.Status);
+
+        // 5. Nhập đúng OTP + mật khẩu mới -> đổi mật khẩu thành công
+        var okResp = Send(handler, MessageTypes.RESET_PASSWORD_WITH_OTP, new ResetPasswordWithOtpPayload
+        {
+            Email = "resetuser@gmail.com",
+            OtpCode = sentReset.OtpCode,
+            NewPassword = Base64Helper.Encode("NewPass456")
+        });
+        Assert.Equal(ResponseStatus.SUCCESS, okResp.Status);
+        Assert.Equal("resetuser", okResp.Data["Username"].ToString());
+
+        // 6. Mật khẩu cũ thất bại, mật khẩu mới đăng nhập thành công bằng cả username & Gmail
+        Assert.Equal(ResponseStatus.ERROR, Send(handler, MessageTypes.LOGIN, new LoginPayload
+        {
+            Username = "resetuser",
+            Password = Base64Helper.Encode("OldPass123")
+        }).Status);
+
+        Assert.Equal(ResponseStatus.SUCCESS, Send(handler, MessageTypes.LOGIN, new LoginPayload
+        {
+            Username = "resetuser",
+            Password = Base64Helper.Encode("NewPass456")
+        }).Status);
+
+        Assert.Equal(ResponseStatus.SUCCESS, Send(handler, MessageTypes.LOGIN, new LoginPayload
+        {
+            Username = "resetuser@gmail.com",
+            Password = Base64Helper.Encode("NewPass456")
+        }).Status);
+    }
+
+    [Fact]
+    public async Task Electronic_ticket_email_model_contains_valid_png_qr_and_booking_details()
+    {
+        var (handler, emailSender, booking, _) = CreateSut(out _);
+
+        // Đăng ký tài khoản có Gmail
+        Assert.Equal(ResponseStatus.SUCCESS, Send(handler, MessageTypes.REQUEST_REGISTER_OTP, new RegisterPayload
+        {
+            Username = "ticketbuyer",
+            Password = Base64Helper.Encode("secret123"),
+            FullName = "Khách Mua Vé",
+            Email = "ticketbuyer@gmail.com"
+        }).Status);
+        Assert.Equal(ResponseStatus.SUCCESS, Send(handler, MessageTypes.VERIFY_REGISTER_OTP, new VerifyRegisterOtpPayload
+        {
+            Email = "ticketbuyer@gmail.com",
+            OtpCode = emailSender.Sent[0].OtpCode
+        }).Status);
+
+        // Giữ và mua 2 ghế A1, A2
+        Assert.True(booking.HoldSeat("ticketbuyer", 101, "A1", out _, out _));
+        Assert.True(booking.HoldSeat("ticketbuyer", 101, "A2", out _, out _));
+
+        TransactionModel purchasedTx = null;
+        booking.OnTicketPurchased += (uid, tx) => purchasedTx = tx;
+        Assert.True(booking.BuyTickets("ticketbuyer", 101, new List<string> { "A1", "A2" }, out var txModel, out _, out _));
+        Assert.NotNull(purchasedTx);
+
+        TicketEmailModel ticketMail = TcpServer.BuildTicketEmailModel(booking, "ticketbuyer", txModel);
+        Assert.NotNull(ticketMail);
+        Assert.Equal("ticketbuyer@gmail.com", ticketMail.ToEmail);
+        Assert.Equal("Khách Mua Vé", ticketMail.CustomerName);
+        Assert.Equal("Lật Mặt 8: Vòng Tay Nắng", ticketMail.MovieTitle);
+        Assert.Equal("Phòng 01", ticketMail.RoomName);
+        Assert.Equal(new[] { "A1", "A2" }, ticketMail.SeatIds);
+        Assert.Equal(170000m, ticketMail.TotalPrice);
+        Assert.Contains("TICKET|GD#", ticketMail.QrPayload);
+        Assert.Contains("SEATS:A1,A2", ticketMail.QrPayload);
+
+        // Kiểm tra chữ ký ảnh PNG chuẩn RFC 2083 (89 50 4E 47 0D 0A 1A 0A)
+        Assert.NotNull(ticketMail.QrPngBytes);
+        Assert.True(ticketMail.QrPngBytes.Length > 200);
+        Assert.Equal(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, ticketMail.QrPngBytes[..8]);
+
+        var sendResult = await emailSender.SendElectronicTicketAsync(ticketMail);
+        Assert.True(sendResult.Success);
+        Assert.Single(emailSender.SentTickets);
     }
 }

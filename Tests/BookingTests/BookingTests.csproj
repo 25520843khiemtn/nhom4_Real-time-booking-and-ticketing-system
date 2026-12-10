@@ -15,6 +15,7 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../TicketBooking.Shared/CinemaPricingCatalog.cs" Link="Production/CinemaPricingCatalog.cs" />
     <Compile Include="../../TicketBooking.Shared/ProtocolModels.cs" Link="Production/ProtocolModels.cs" />
     <Compile Include="../../TicketBooking.Server/IBookingRepository.cs" Link="Production/IBookingRepository.cs" />
     <Compile Include="../../TicketBooking.Server/InMemoryBookingRepository.cs" Link="Production/InMemoryBookingRepository.cs" />

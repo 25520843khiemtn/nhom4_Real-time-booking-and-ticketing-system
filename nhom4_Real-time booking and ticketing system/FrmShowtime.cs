@@ -119,7 +119,12 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
         private void DisplayShowtimesByDate()
         {
-            flpShowtimes.Controls.Clear();
+            while (flpShowtimes.Controls.Count > 0)
+            {
+                Control c = flpShowtimes.Controls[0];
+                flpShowtimes.Controls.RemoveAt(0);
+                try { c.Dispose(); } catch { }
+            }
 
             DateTime selectedDate = dtpShowDate.Value.Date;
 
@@ -158,27 +163,47 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
         private Button CreateShowtimeButton(ShowtimeModel showtime)
         {
+            bool isPast = showtime.StartTime <= DateTime.Now;
+
             Button button = new Button();
 
-            button.BackColor = Color.FromArgb(37, 99, 235);
-            button.ForeColor = Color.White;
             button.FlatStyle = FlatStyle.Flat;
-            button.FlatAppearance.BorderSize = 0;
+            button.FlatAppearance.BorderSize = isPast ? 1 : 0;
+            button.FlatAppearance.BorderColor = Color.FromArgb(71, 85, 105);
 
             button.Font = new Font(
-                "Segoe UI", 10F, FontStyle.Bold
+                "Segoe UI", 9.5F, FontStyle.Bold
             );
 
-            button.Size = new Size(210, 85);
+            button.Size = new Size(210, 92);
             button.Margin = new Padding(8);
-            button.Cursor = Cursors.Hand;
 
-            button.Text =
-                showtime.StartTime.ToString("HH:mm") +
-                Environment.NewLine +
-                showtime.RoomName +
-                Environment.NewLine +
-                showtime.TicketPrice.ToString("N0") + " đ";
+            if (isPast)
+            {
+                button.Enabled = false;
+                button.BackColor = Color.FromArgb(51, 65, 85);
+                button.ForeColor = Color.FromArgb(148, 163, 184);
+                button.Cursor = Cursors.Default;
+                button.Text =
+                    showtime.StartTime.ToString("HH:mm") + " (Đã qua giờ)" +
+                    Environment.NewLine +
+                    showtime.RoomName +
+                    Environment.NewLine +
+                    showtime.TicketPrice.ToString("N0") + " đ";
+            }
+            else
+            {
+                button.Enabled = true;
+                button.BackColor = Color.FromArgb(37, 99, 235);
+                button.ForeColor = Color.White;
+                button.Cursor = Cursors.Hand;
+                button.Text =
+                    showtime.StartTime.ToString("HH:mm") +
+                    Environment.NewLine +
+                    showtime.RoomName +
+                    Environment.NewLine +
+                    showtime.TicketPrice.ToString("N0") + " đ";
+            }
 
             button.Tag = showtime;
 
@@ -205,12 +230,30 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             if (selectedShowtime == null)
                 return;
 
+            if (selectedShowtime.StartTime <= DateTime.Now)
+            {
+                MessageBox.Show(
+                    "Suất chiếu này đã qua giờ khởi chiếu. Vui lòng chọn suất chiếu khác.",
+                    "Suất chiếu đã qua giờ",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                DisplayShowtimesByDate();
+                return;
+            }
+
             FrmSeatBooking seatForm =
                 new FrmSeatBooking(selectedShowtime);
 
             Hide();
 
-            seatForm.FormClosed += (s, args) => { if (!IsDisposed) Show(); };
+            seatForm.FormClosed += (s, args) =>
+            {
+                if (!IsDisposed)
+                {
+                    DisplayShowtimesByDate();
+                    Show();
+                }
+            };
 
             seatForm.Show();
         }

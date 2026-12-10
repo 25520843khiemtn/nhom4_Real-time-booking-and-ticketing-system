@@ -45,12 +45,19 @@ namespace TicketBooking.Server
         private Button _btnFilterErrors;
         private Button _btnClearLog;
         private Button _btnOpenLogFile;
+        private Button _btnTicketCheckin;
+        private Button _btnRevenueDashboard;
+        private Button _btnStressTest;
+        private Button _btnClusterMonitor;
+        private Button _btnLobbyBoard;
+        private Button _btnBroadcastAnnounce;
 
         private Timer _pulseTimer;
         private Timer _sparklineTimer;
         private float _pulsePhase;
         private DateTime? _startedAtUtc;
         private bool _isRunning;
+        private bool _autoStartOnShown;
         private int _currentClients;
         private int _eventsSinceLastTick;
         private int _soldTicketsCount;
@@ -72,6 +79,14 @@ namespace TicketBooking.Server
             StartDashboardTimers();
             RefreshStaticIndicators();
 
+            Shown += (s, e) =>
+            {
+                if (_autoStartOnShown && !_isRunning && btnStart.Enabled)
+                {
+                    _autoStartOnShown = false;
+                    btnStart.PerformClick();
+                }
+            };
             FormClosing += Form1_FormClosing;
         }
 
@@ -260,14 +275,14 @@ namespace TicketBooking.Server
             Panel pnlConfigHost = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = 136,
+                Height = 178,
                 BackColor = ServerTheme.BgCanvas,
                 Padding = new Padding(18, 6, 18, 8)
             };
 
             RoundedCardPanel cardConfig = new RoundedCardPanel
             {
-                Size = new Size(1184, 122),
+                Size = new Size(1184, 164),
                 Dock = DockStyle.Fill,
                 CardBackColor = ServerTheme.BgSurface,
                 BorderColor = ServerTheme.BorderSubtle,
@@ -301,6 +316,42 @@ namespace TicketBooking.Server
             txtSqlConn.Location = new Point(18, 84);
             txtSqlConn.Size = new Size(cardConfig.Width - 36, 26);
             txtSqlConn.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+
+            // Thanh Action Ribbon gọn đẹp phía dưới SQL Connection String
+            FlowLayoutPanel flpTools = new FlowLayoutPanel
+            {
+                Location = new Point(18, 120),
+                Size = new Size(cardConfig.Width - 36, 36),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                BackColor = Color.Transparent
+            };
+
+            _btnTicketCheckin = CreateRibbonButton("Soát vé QR", 132, ServerTheme.AccentCyan, Color.FromArgb(2, 132, 199));
+            _btnTicketCheckin.Click += BtnTicketCheckin_Click;
+
+            _btnRevenueDashboard = CreateRibbonButton("Thống kê doanh thu", 168, Color.FromArgb(217, 119, 6), Color.FromArgb(180, 83, 9));
+            _btnRevenueDashboard.Click += BtnRevenueDashboard_Click;
+
+            _btnStressTest = CreateRibbonButton("⚡ Stress Test 50 Bot", 174, Color.FromArgb(220, 38, 38), Color.FromArgb(185, 28, 28));
+            _btnStressTest.Click += BtnStressTest_Click;
+
+            _btnClusterMonitor = CreateRibbonButton("Cụm Mạng & Gói Tin", 168, Color.FromArgb(124, 58, 237), Color.FromArgb(109, 40, 217));
+            _btnClusterMonitor.Click += BtnClusterMonitor_Click;
+
+            _btnLobbyBoard = CreateRibbonButton("TV Sảnh (/board)", 148, Color.FromArgb(13, 148, 136), Color.FromArgb(15, 118, 110));
+            _btnLobbyBoard.Click += BtnLobbyBoard_Click;
+
+            _btnBroadcastAnnounce = CreateRibbonButton("Gửi thông báo đẩy", 156, Color.FromArgb(37, 99, 235), Color.FromArgb(29, 78, 216));
+            _btnBroadcastAnnounce.Click += BtnBroadcastAnnounce_Click;
+
+            flpTools.Controls.Add(_btnTicketCheckin);
+            flpTools.Controls.Add(_btnRevenueDashboard);
+            flpTools.Controls.Add(_btnStressTest);
+            flpTools.Controls.Add(_btnClusterMonitor);
+            flpTools.Controls.Add(_btnLobbyBoard);
+            flpTools.Controls.Add(_btnBroadcastAnnounce);
 
             txtPort.TextChanged += (s, e) => RefreshStaticIndicators();
             txtServerId.TextChanged += (s, e) => RefreshStaticIndicators();
@@ -339,6 +390,7 @@ namespace TicketBooking.Server
             cardConfig.Controls.Add(btnStart);
             cardConfig.Controls.Add(btnStop);
             cardConfig.Controls.Add(btnShowtimeAdmin);
+            cardConfig.Controls.Add(flpTools);
             pnlConfigHost.Controls.Add(cardConfig);
 
             // 4. CONSOLE LOG THỜI GIAN THỰC CÓ TÔ MÀU + BỘ LỌC NHANH
@@ -681,6 +733,58 @@ namespace TicketBooking.Server
             catch
             {
             }
+
+            ApplyCommandLineOverrides();
+        }
+
+        private void ApplyCommandLineOverrides()
+        {
+            try
+            {
+                string[] args = Environment.GetCommandLineArgs();
+                if (args == null || args.Length <= 1) return;
+
+                for (int i = 1; i < args.Length; i++)
+                {
+                    string arg = args[i];
+                    if (string.Equals(arg, "--autostart", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _autoStartOnShown = true;
+                        continue;
+                    }
+                    if (string.Equals(arg, "--ram", StringComparison.OrdinalIgnoreCase))
+                    {
+                        txtSqlConn.Text = string.Empty;
+                        continue;
+                    }
+                    if (i + 1 >= args.Length) continue;
+
+                    string nextVal = args[i + 1];
+                    if (string.Equals(arg, "--id", StringComparison.OrdinalIgnoreCase))
+                    {
+                        txtServerId.Text = nextVal.Trim();
+                        i++;
+                    }
+                    else if (string.Equals(arg, "--port", StringComparison.OrdinalIgnoreCase))
+                    {
+                        txtPort.Text = nextVal.Trim();
+                        i++;
+                    }
+                    else if (string.Equals(arg, "--peers", StringComparison.OrdinalIgnoreCase))
+                    {
+                        txtPeers.Text = nextVal.Trim();
+                        i++;
+                    }
+                    else if (string.Equals(arg, "--sql", StringComparison.OrdinalIgnoreCase))
+                    {
+                        txtSqlConn.Text = nextVal.Trim();
+                        i++;
+                    }
+                }
+            }
+            catch
+            {
+            }
         }
 
         private void SetConfigInputsEnabled(bool enabled)
@@ -817,11 +921,11 @@ namespace TicketBooking.Server
             switch (filter)
             {
                 case LogFilterMode.BookingAndQr:
-                    return ContainsAny(line, "[HOLD]", "[CANCEL]", "[BUY_", "[PAYMENT_QR]", "[PAYMENT_HTTP]", "[TIMEOUT]", "[SHOWTIME_AUTO_REFRESH]");
+                    return ContainsAny(line, "[HOLD]", "[CANCEL]", "[BUY_", "[PAYMENT_QR]", "[PAYMENT_HTTP]", "[TICKET_MAIL]", "[TIMEOUT]", "[SHOWTIME_AUTO_REFRESH]");
                 case LogFilterMode.ClusterSync:
                     return ContainsAny(line, "[CLUSTER_SYNC]", "[PEER_SYNC]", "Peer");
                 case LogFilterMode.OtpAndAi:
-                    return ContainsAny(line, "[OTP_", "[AI_", "Hỏi AI:", "Đăng ký", "Đăng nhập");
+                    return ContainsAny(line, "[OTP_", "[RESET_PWD]", "[TICKET_MAIL]", "[AI_", "Hỏi AI:", "Đăng ký", "Đăng nhập");
                 case LogFilterMode.WarningsAndErrors:
                     return ContainsAny(line, "Lỗi", "ERR", "WARN", "thất bại", "Từ chối", "[AI_GUARD]", "ROLLBACK", "HỦY");
                 default:
@@ -850,7 +954,7 @@ namespace TicketBooking.Server
                 return ServerTheme.AccentEmerald;
             if (ContainsAny(line, "[CLUSTER_SYNC]", "[PEER_SYNC]"))
                 return ServerTheme.AccentPurple;
-            if (ContainsAny(line, "[OTP_MAIL]", "[OTP_REGISTER]", "[OTP_DEV]", "[SHOWTIME_AUTO_REFRESH]"))
+            if (ContainsAny(line, "[OTP_MAIL]", "[OTP_REGISTER]", "[OTP_DEV]", "[RESET_PWD]", "[TICKET_MAIL]", "[SHOWTIME_AUTO_REFRESH]"))
                 return ServerTheme.AccentAmber;
             if (ContainsAny(line, "[HOLD]", "[PAYMENT_QR]", "[PAYMENT_HTTP]", "Hỏi AI:"))
                 return ServerTheme.AccentCyan;
@@ -858,8 +962,12 @@ namespace TicketBooking.Server
             return ServerTheme.TextPrimary;
         }
 
+        private bool _isRebuildingConsole;
+
         private void AppendColoredLogLine(string line)
         {
+            if (rtbLog == null || rtbLog.IsDisposed) return;
+
             int start = rtbLog.TextLength;
             rtbLog.SelectionStart = start;
             rtbLog.SelectionLength = 0;
@@ -882,29 +990,43 @@ namespace TicketBooking.Server
                 rtbLog.AppendText(line + Environment.NewLine);
             }
 
-            // Giữ UI nhẹ khi chạy lâu
-            if (rtbLog.Lines.Length > MaxBufferedLogs + 150)
+            // Giữ UI nhẹ khi chạy lâu (chặn đệ quy chéo khi đang rebuild)
+            if (!_isRebuildingConsole && rtbLog.Lines.Length > MaxBufferedLogs + 150)
             {
                 RebuildFilteredConsole();
                 return;
             }
 
-            rtbLog.SelectionStart = rtbLog.TextLength;
-            rtbLog.ScrollToCaret();
+            if (!_isRebuildingConsole)
+            {
+                rtbLog.SelectionStart = rtbLog.TextLength;
+                rtbLog.ScrollToCaret();
+            }
         }
 
         private void RebuildFilteredConsole()
         {
-            rtbLog.SuspendLayout();
-            rtbLog.Clear();
-            foreach (string line in _logHistory)
+            if (_isRebuildingConsole || rtbLog == null || rtbLog.IsDisposed) return;
+            _isRebuildingConsole = true;
+            try
             {
-                if (MatchesFilter(line, _activeFilter))
+                rtbLog.SuspendLayout();
+                rtbLog.Clear();
+                foreach (string line in _logHistory)
                 {
-                    AppendColoredLogLine(line);
+                    if (MatchesFilter(line, _activeFilter))
+                    {
+                        AppendColoredLogLine(line);
+                    }
                 }
+                rtbLog.SelectionStart = rtbLog.TextLength;
+                rtbLog.ScrollToCaret();
             }
-            rtbLog.ResumeLayout();
+            finally
+            {
+                rtbLog.ResumeLayout();
+                _isRebuildingConsole = false;
+            }
         }
 
         private void UpdateClientCount(int count)
@@ -938,8 +1060,183 @@ namespace TicketBooking.Server
 
         private void btnShowtimeAdmin_Click(object sender, EventArgs e)
         {
-            FrmShowtimeAdmin form = new FrmShowtimeAdmin(txtSqlConn.Text.Trim(), txtServerId.Text.Trim(), txtPort.Text.Trim());
+            FrmShowtimeAdmin form = new FrmShowtimeAdmin(
+                txtSqlConn.Text.Trim(),
+                txtServerId.Text.Trim(),
+                txtPort.Text.Trim(),
+                ResolveActiveBookingService());
             form.Show();
+        }
+
+        private BookingService ResolveActiveBookingService()
+        {
+            if (_server != null && _server.IsRunning && _server.BookingService != null)
+                return _server.BookingService;
+
+            string sqlConn = txtSqlConn.Text != null ? txtSqlConn.Text.Trim() : string.Empty;
+            if (!string.IsNullOrWhiteSpace(sqlConn))
+            {
+                return new BookingService(new SqlBookingRepository(sqlConn), AppendLog);
+            }
+
+            if (_server != null && _server.BookingService != null)
+                return _server.BookingService;
+
+            return null;
+        }
+
+        private static Button CreateRibbonButton(string text, int width, Color primary, Color hover)
+        {
+            Button btn = new Button
+            {
+                Text = text,
+                Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
+                Size = new Size(width, 30),
+                Margin = new Padding(0, 2, 8, 2)
+            };
+            ServerTheme.StyleCyberButton(btn, primary, hover);
+            return btn;
+        }
+
+        private void BtnTicketCheckin_Click(object sender, EventArgs e)
+        {
+            FrmTicketCheckin form = new FrmTicketCheckin(
+                ResolveActiveBookingService,
+                _server != null ? _server.PaymentBaseUrl : null,
+                _server != null ? _server.StaffCheckInPin : null);
+            form.Show();
+        }
+
+        private void BtnRevenueDashboard_Click(object sender, EventArgs e)
+        {
+            FrmRevenueDashboard form = new FrmRevenueDashboard(ResolveActiveBookingService);
+            form.Show();
+        }
+
+        private void BtnStressTest_Click(object sender, EventArgs e)
+        {
+            FrmStressTestSimulator form = new FrmStressTestSimulator(ResolveActiveBookingService);
+            form.Show();
+        }
+
+        private void BtnClusterMonitor_Click(object sender, EventArgs e)
+        {
+            FrmClusterMonitor form = new FrmClusterMonitor(_server);
+            form.Show();
+        }
+
+        private void BtnLobbyBoard_Click(object sender, EventArgs e)
+        {
+            string baseUrl = _server != null ? _server.PaymentBaseUrl : null;
+            if (string.IsNullOrWhiteSpace(baseUrl))
+            {
+                MessageBox.Show("Hãy bấm Khởi động Server trước để bật Màn hình TV Sảnh Rạp (/board).", "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            string boardUrl = baseUrl.TrimEnd('/') + "/board";
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = boardUrl, UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Không mở được trình duyệt: " + ex.Message + "\nĐường dẫn: " + boardUrl, "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+
+        private void BtnBroadcastAnnounce_Click(object sender, EventArgs e)
+        {
+            if (!_isRunning || _server == null)
+            {
+                MessageBox.Show("Hãy bấm Khởi động Server trước khi gửi thông báo đẩy tới Client.", "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            using (Form dlg = new Form())
+            {
+                dlg.Text = "Phát Thông Báo Đẩy Tới Toàn Bộ Client (Broadcast + PeerSync)";
+                dlg.ClientSize = new Size(520, 285);
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.BackColor = ServerTheme.BgCanvas;
+                dlg.ForeColor = ServerTheme.TextPrimary;
+                dlg.Font = new Font("Segoe UI", 9.5F);
+
+                Label lblT = new Label { Text = "Tiêu đề thông báo:", Location = new Point(18, 16), AutoSize = true, ForeColor = ServerTheme.TextSecondary };
+                TextBox txtTitle = new TextBox { Text = "FLASH SALE VOUCHER NHOM4", Location = new Point(18, 38), Size = new Size(340, 26) };
+                ServerTheme.StyleDarkTextBox(txtTitle);
+
+                ComboBox cboSev = new ComboBox
+                {
+                    Location = new Point(368, 38),
+                    Size = new Size(134, 26),
+                    DropDownStyle = ComboBoxStyle.DropDownList,
+                    BackColor = ServerTheme.BgInput,
+                    ForeColor = ServerTheme.TextPrimary,
+                    FlatStyle = FlatStyle.Flat
+                };
+                cboSev.Items.AddRange(new object[] { "PROMO", "INFO", "ALERT" });
+                cboSev.SelectedIndex = 0;
+
+                Label lblM = new Label { Text = "Nội dung thông báo:", Location = new Point(18, 74), AutoSize = true, ForeColor = ServerTheme.TextSecondary };
+                TextBox txtBody = new TextBox
+                {
+                    Text = "Nhập mã NHOM4 giảm ngay 15% (tối đa 50.000đ) khi đặt vé & combo bắp nước ngay bây giờ!",
+                    Location = new Point(18, 96),
+                    Size = new Size(484, 72),
+                    Multiline = true
+                };
+                ServerTheme.StyleDarkTextBox(txtBody);
+
+                // 3 Nút mẫu nhanh bấm 1 phát
+                Button btnTpl1 = CreateRibbonButton("Mẫu Flash Sale", 124, Color.FromArgb(180, 83, 9), Color.FromArgb(217, 119, 6));
+                btnTpl1.Location = new Point(18, 178);
+                btnTpl1.Click += (s2, e2) =>
+                {
+                    txtTitle.Text = "FLASH SALE VOUCHER NHOM4";
+                    cboSev.SelectedItem = "PROMO";
+                    txtBody.Text = "Nhập mã NHOM4 giảm ngay 15% (tối đa 50.000đ) khi đặt vé & combo bắp nước ngay bây giờ!";
+                };
+
+                Button btnTpl2 = CreateRibbonButton("Mẫu Giờ Chiếu", 124, Color.FromArgb(14, 116, 144), Color.FromArgb(2, 132, 199));
+                btnTpl2.Location = new Point(150, 178);
+                btnTpl2.Click += (s2, e2) =>
+                {
+                    txtTitle.Text = "NHẮC LỊCH SUẤT CHIẾU";
+                    cboSev.SelectedItem = "INFO";
+                    txtBody.Text = "Các suất chiếu khung giờ vàng sắp bắt đầu — Quý khách vui lòng xuất trình mã QR tại quầy soát vé!";
+                };
+
+                Button btnTpl3 = CreateRibbonButton("Mẫu Khẩn Cấp", 124, Color.FromArgb(185, 28, 28), Color.FromArgb(220, 38, 38));
+                btnTpl3.Location = new Point(282, 178);
+                btnTpl3.Click += (s2, e2) =>
+                {
+                    txtTitle.Text = "CẢNH BÁO HỆ THỐNG";
+                    cboSev.SelectedItem = "ALERT";
+                    txtBody.Text = "Phòng chiếu sắp kín ghế VIP & Couple — Hãy hoàn tất thanh toán QR trong thời gian giữ ghế 5 phút!";
+                };
+
+                Button btnSend = CreateRibbonButton("PHÁT THÔNG BÁO NGAY", 220, ServerTheme.AccentEmerald, Color.FromArgb(5, 150, 105));
+                btnSend.Location = new Point(282, 232);
+                btnSend.Size = new Size(220, 36);
+                btnSend.Click += (s2, e2) =>
+                {
+                    if (string.IsNullOrWhiteSpace(txtBody.Text))
+                    {
+                        MessageBox.Show("Vui lòng nhập nội dung thông báo.", "Cảnh báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    int count = _server.BroadcastAnnouncement(txtTitle.Text, txtBody.Text, cboSev.SelectedItem != null ? cboSev.SelectedItem.ToString() : "INFO");
+                    MessageBox.Show("Đã phát thông báo tới " + count + " Client trên Node này (và đồng bộ sang Peer Node)!", "Phát thành công", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    dlg.Close();
+                };
+
+                dlg.Controls.AddRange(new Control[] { lblT, txtTitle, cboSev, lblM, txtBody, btnTpl1, btnTpl2, btnTpl3, btnSend });
+                dlg.ShowDialog(this);
+            }
         }
     }
 }

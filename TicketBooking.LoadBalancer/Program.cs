@@ -50,10 +50,43 @@ namespace TicketBooking.LoadBalancer
                 nodeTlsMode,
                 allowedNodeThumbprints,
                 nodeTlsTargetHost);
-            lb.Start();
+            try
+            {
+                lb.Start();
+            }
+            catch (Exception ex)
+            {
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.WriteLine($"[LOI] Không thể khởi động Load Balancer tại cổng {listenPort}: {ex.Message}");
+                Console.ResetColor();
+                return;
+            }
 
-            Console.WriteLine("Nhấn phím Q để dừng Load Balancer...");
-            while (Console.ReadKey(true).Key != ConsoleKey.Q) { }
+            if (Console.IsInputRedirected)
+            {
+                using (System.Threading.ManualResetEventSlim exitEvent = new System.Threading.ManualResetEventSlim(false))
+                {
+                    Console.CancelKeyPress += (s, e) => { e.Cancel = true; exitEvent.Set(); };
+                    exitEvent.Wait();
+                }
+            }
+            else
+            {
+                Console.WriteLine("Phím tắt: [S] Xem bảng phân tải | [C] Xóa màn hình & xem bảng | [Q] Dừng Load Balancer");
+                while (true)
+                {
+                    ConsoleKey key = Console.ReadKey(true).Key;
+                    if (key == ConsoleKey.Q)
+                        break;
+                    if (key == ConsoleKey.S)
+                        lb.PrintStatusDashboard();
+                    else if (key == ConsoleKey.C)
+                    {
+                        try { Console.Clear(); } catch { }
+                        lb.PrintStatusDashboard();
+                    }
+                }
+            }
             lb.Stop();
         }
 
@@ -111,7 +144,7 @@ namespace TicketBooking.LoadBalancer
         private static int ParseIntSetting(string raw, int fallback)
         {
             int val;
-            return int.TryParse(raw, out val) && val > 0 ? val : fallback;
+            return int.TryParse(raw, out val) && val > 0 && val <= 65535 ? val : fallback;
         }
 
         private static List<BackendNode> ParseBackendNodes(string raw)

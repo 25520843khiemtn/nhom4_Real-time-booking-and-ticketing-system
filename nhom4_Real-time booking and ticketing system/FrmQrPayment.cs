@@ -53,7 +53,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
         private void BuildLayout()
         {
             Text = "Thanh toán qua mã QR";
-            ClientSize = new Size(470, 645);
+            ClientSize = new Size(470, 680);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -101,48 +101,77 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             Panel pnlInfo = new Panel
             {
                 BackColor = Color.FromArgb(24, 36, 56),
-                Location = new Point(24, 368),
-                Size = new Size(422, 118),
+                Location = new Point(24, 366),
+                Size = new Size(422, 152),
                 Padding = new Padding(12)
             };
 
-            string seatText = _initialInfo.SeatIds != null ? string.Join(", ", _initialInfo.SeatIds) : "-";
+            string seatText = _initialInfo.SeatIds != null
+                ? string.Join(", ", _initialInfo.SeatIds.ConvertAll(CinemaPricingCatalog.FormatSeatWithTier))
+                : "-";
             Label lblMovie = new Label
             {
                 Text = "Phim: " + (_initialInfo.MovieTitle ?? ("Suất #" + _initialInfo.ShowtimeId)),
                 Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
                 ForeColor = Color.White,
-                Location = new Point(12, 10),
+                Location = new Point(12, 8),
                 Size = new Size(398, 22)
             };
             Label lblShow = new Label
             {
                 Text = "Suất chiếu: " + (_initialInfo.RoomName ?? "-") + " - " + _initialInfo.StartTime.ToString("HH:mm dd/MM/yyyy"),
-                Font = new Font("Segoe UI", 9F),
+                Font = new Font("Segoe UI", 8.8F),
                 ForeColor = Color.FromArgb(209, 213, 219),
-                Location = new Point(12, 34),
+                Location = new Point(12, 31),
                 Size = new Size(398, 20)
             };
             Label lblSeats = new Label
             {
                 Text = "Ghế: " + seatText,
-                Font = new Font("Segoe UI", 9F),
+                Font = new Font("Segoe UI", 8.8F),
                 ForeColor = Color.FromArgb(209, 213, 219),
-                Location = new Point(12, 56),
+                Location = new Point(12, 52),
+                Size = new Size(398, 20)
+            };
+            string comboLine = string.IsNullOrWhiteSpace(_initialInfo.ComboSummary)
+                ? "Bắp nước: Không đặt kèm"
+                : "Bắp nước: " + _initialInfo.ComboSummary + " (+" + _initialInfo.ComboTotal.ToString("N0") + "đ)";
+            Label lblCombo = new Label
+            {
+                Text = comboLine,
+                Font = new Font("Segoe UI", 8.5F),
+                ForeColor = Color.FromArgb(125, 211, 252),
+                Location = new Point(12, 74),
+                Size = new Size(398, 20),
+                AutoEllipsis = true
+            };
+            string voucherLine = (!string.IsNullOrWhiteSpace(_initialInfo.VoucherCode) && _initialInfo.DiscountAmount > 0)
+                ? "Voucher " + _initialInfo.VoucherCode + ": -" + _initialInfo.DiscountAmount.ToString("N0") + " VNĐ"
+                : "Voucher: Không áp dụng";
+            Label lblVoucher = new Label
+            {
+                Text = voucherLine,
+                Font = new Font("Segoe UI", 8.5F),
+                ForeColor = (!string.IsNullOrWhiteSpace(_initialInfo.VoucherCode) && _initialInfo.DiscountAmount > 0)
+                    ? Color.FromArgb(74, 222, 128)
+                    : Color.FromArgb(148, 163, 184),
+                Location = new Point(12, 95),
                 Size = new Size(398, 20)
             };
             Label lblTotal = new Label
             {
-                Text = "Tổng tiền: " + _initialInfo.TotalPrice.ToString("N0") + " VNĐ",
+                Text = "Tổng thanh toán: " + _initialInfo.TotalPrice.ToString("N0") + " VNĐ",
                 Font = new Font("Segoe UI", 11F, FontStyle.Bold),
                 ForeColor = Color.FromArgb(251, 191, 36),
-                Location = new Point(12, 80),
+                Location = new Point(12, 118),
                 Size = new Size(398, 26)
             };
 
             pnlInfo.Controls.Add(lblMovie);
             pnlInfo.Controls.Add(lblShow);
             pnlInfo.Controls.Add(lblSeats);
+            pnlInfo.Controls.Add(lblCombo);
+            pnlInfo.Controls.Add(lblVoucher);
             pnlInfo.Controls.Add(lblTotal);
 
             _lblStatus = new Label
@@ -151,7 +180,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
                 ForeColor = Color.FromArgb(147, 197, 253),
                 TextAlign = ContentAlignment.MiddleCenter,
-                Location = new Point(24, 494),
+                Location = new Point(24, 526),
                 Size = new Size(422, 22)
             };
 
@@ -161,7 +190,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 Font = new Font("Segoe UI", 9F),
                 ForeColor = Color.FromArgb(252, 165, 165),
                 TextAlign = ContentAlignment.MiddleCenter,
-                Location = new Point(24, 518),
+                Location = new Point(24, 550),
                 Size = new Size(422, 20)
             };
 
@@ -173,7 +202,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 ForeColor = Color.FromArgb(209, 213, 219),
                 BorderStyle = BorderStyle.FixedSingle,
                 Font = new Font("Segoe UI", 8.5F),
-                Location = new Point(24, 544),
+                Location = new Point(24, 576),
                 Size = new Size(422, 24)
             };
 
@@ -185,7 +214,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 FlatStyle = FlatStyle.Flat,
                 Cursor = Cursors.Hand,
                 Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
-                Location = new Point(24, 580),
+                Location = new Point(24, 612),
                 Size = new Size(236, 42)
             };
             _btnOpenBrowser.FlatAppearance.BorderSize = 0;
@@ -199,7 +228,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 FlatStyle = FlatStyle.Flat,
                 Cursor = Cursors.Hand,
                 Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
-                Location = new Point(272, 580),
+                Location = new Point(272, 612),
                 Size = new Size(174, 42)
             };
             _btnCancelWait.FlatAppearance.BorderSize = 0;
@@ -257,16 +286,49 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             }
         }
 
+        private ClientConnection _attachedConnection;
+
         private void FrmQrPayment_Load(object sender, EventArgs e)
         {
-            if (AppSession.Connection != null)
-            {
-                AppSession.Connection.MessageReceived -= Connection_MessageReceived;
-                AppSession.Connection.MessageReceived += Connection_MessageReceived;
-            }
+            AttachToCurrentConnection();
+            AppSession.Reconnected -= AppSession_Reconnected;
+            AppSession.Reconnected += AppSession_Reconnected;
 
             UpdateCountdownLabel();
             _pollTimer.Start();
+        }
+
+        private void AttachToCurrentConnection()
+        {
+            if (_attachedConnection != null)
+            {
+                _attachedConnection.MessageReceived -= Connection_MessageReceived;
+                _attachedConnection = null;
+            }
+            if (AppSession.Connection != null)
+            {
+                _attachedConnection = AppSession.Connection;
+                _attachedConnection.MessageReceived -= Connection_MessageReceived;
+                _attachedConnection.MessageReceived += Connection_MessageReceived;
+            }
+        }
+
+        private void AppSession_Reconnected()
+        {
+            if (IsDisposed || Disposing || _resolved || !IsHandleCreated)
+                return;
+
+            try
+            {
+                BeginInvoke(new Action(async () =>
+                {
+                    if (IsDisposed || Disposing || _resolved) return;
+                    AttachToCurrentConnection();
+                    await CheckStatusOnceAsync(expireIfPending: false);
+                }));
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
         }
 
         private void Connection_MessageReceived(ProtocolMessage message)
@@ -354,6 +416,20 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                             return;
                         }
                     }
+                    else if (resp.Status == ResponseStatus.ERROR)
+                    {
+                        // Server mới sau Failover không có phiên QR của Server cũ đã tắt -> đóng sạch để người dùng tạo lại mã QR mới ngay
+                        string errMsg = resp.Data != null && resp.Data["Message"] != null
+                            ? resp.Data["Message"].ToString()
+                            : "Phiên QR cũ không còn trên máy chủ hiện tại (do vừa chuyển đổi dự phòng Failover). Các ghế vẫn đang được giữ, vui lòng bấm Thanh toán lại để tạo mã QR mới.";
+                        CompleteWithResult(new PaymentQrInfoModel
+                        {
+                            PaymentToken = _initialInfo.PaymentToken,
+                            Status = PaymentQrStatus.CANCELLED,
+                            Message = errMsg
+                        });
+                        return;
+                    }
                 }
 
                 if (expireIfPending && !_resolved && !IsDisposed && !Disposing)
@@ -426,6 +502,12 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             _pollTimer.Stop();
             _pollTimer.Dispose();
 
+            AppSession.Reconnected -= AppSession_Reconnected;
+            if (_attachedConnection != null)
+            {
+                _attachedConnection.MessageReceived -= Connection_MessageReceived;
+                _attachedConnection = null;
+            }
             if (AppSession.Connection != null)
             {
                 AppSession.Connection.MessageReceived -= Connection_MessageReceived;

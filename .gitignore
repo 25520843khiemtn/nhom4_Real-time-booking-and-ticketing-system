@@ -364,3 +364,6 @@ FodyWeavers.xsd
 
 gemini_key.txt
 smtp_config.txt
+
+# Thư mục tạm sinh bởi Archify (tránh lỗi MAX_PATH 260 ký tự trên Git Windows)
+.archify/

@@ -102,6 +102,13 @@ CREATE TABLE Transactions (
     ShowtimeId INT NOT NULL,
     BuyTime DATETIME NOT NULL DEFAULT GETDATE(),
     TotalPrice DECIMAL(18, 0) NOT NULL CHECK (TotalPrice >= 0),
+    ComboSummary NVARCHAR(500) NULL,
+    ComboTotal DECIMAL(18, 0) NOT NULL CONSTRAINT DF_Transactions_ComboTotal DEFAULT 0,
+    VoucherCode NVARCHAR(50) NULL,
+    DiscountAmount DECIMAL(18, 0) NOT NULL CONSTRAINT DF_Transactions_DiscountAmount DEFAULT 0,
+    IsCheckedIn BIT NOT NULL CONSTRAINT DF_Transactions_IsCheckedIn DEFAULT 0,
+    CheckedInAt DATETIME NULL,
+    CheckedInBy NVARCHAR(100) NULL,
     CONSTRAINT FK_Transactions_Users FOREIGN KEY (UserId) REFERENCES Users(UserId),
     CONSTRAINT FK_Transactions_Showtimes FOREIGN KEY (ShowtimeId) REFERENCES Showtimes(ShowtimeId)
 );
@@ -114,6 +121,23 @@ CREATE TABLE TransactionDetails (
     SeatId VARCHAR(10) NOT NULL,
     UnitPrice DECIMAL(18, 0) NOT NULL CHECK (UnitPrice >= 0),
     CONSTRAINT FK_TransactionDetails_Transactions FOREIGN KEY (TransactionId) REFERENCES Transactions(TransactionId)
+);
+GO
+
+-- 9. Bảng MovieReviews: Đánh giá phim & chấm điểm sao của khán giả
+CREATE TABLE MovieReviews (
+    ReviewId INT IDENTITY(1,1) PRIMARY KEY,
+    MovieId INT NOT NULL,
+    UserId INT NOT NULL,
+    Username NVARCHAR(50) NOT NULL,
+    FullName NVARCHAR(100) NULL,
+    Rating INT NOT NULL CHECK (Rating BETWEEN 1 AND 5),
+    Comment NVARCHAR(1000) NULL,
+    CreatedAt DATETIME NOT NULL DEFAULT GETDATE(),
+    UpdatedAt DATETIME NOT NULL DEFAULT GETDATE(),
+    CONSTRAINT FK_MovieReviews_Movies FOREIGN KEY (MovieId) REFERENCES Movies(MovieId),
+    CONSTRAINT FK_MovieReviews_Users FOREIGN KEY (UserId) REFERENCES Users(UserId),
+    CONSTRAINT UQ_MovieReviews_Movie_User UNIQUE (MovieId, UserId)
 );
 GO
 

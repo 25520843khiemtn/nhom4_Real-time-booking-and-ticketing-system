@@ -1,6 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
+using System.Threading.Tasks;
 using System.Windows.Forms;
+using Newtonsoft.Json.Linq;
+using nhom4_Real_time_booking_and_ticketing_system.Network;
 using TicketBooking.Shared;
 
 namespace nhom4_Real_time_booking_and_ticketing_system
@@ -12,6 +17,17 @@ namespace nhom4_Real_time_booking_and_ticketing_system
         private readonly StatusStrip _stsMain;
         private readonly ToolStripStatusLabel _tsslServer;
         private readonly ToolStripStatusLabel _tsslEndpoint;
+
+        private readonly Label _lblHeroRating;
+        private readonly Panel _pnlReviewsSection;
+        private readonly Panel _pnlBottomSpacer;
+        private readonly FlowLayoutPanel _flpReviewsList;
+        private readonly TextBox _txtReviewComment;
+        private readonly Button _btnSubmitReview;
+        private readonly Label _lblStarDesc;
+        private readonly Label _lblReviewStatus;
+        private readonly Button[] _starButtons = new Button[5];
+        private int _selectedStars = 5;
 
         public FrmMovieDetail(MovieModel movie)
         {
@@ -149,15 +165,24 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 Text = _movie.Title.ToUpperInvariant(),
                 Font = new Font("Segoe UI", 17F, FontStyle.Bold),
                 ForeColor = Color.White,
-                Location = new Point(274, 20),
-                MaximumSize = new Size(644, 68),
+                Location = new Point(274, 16),
+                MaximumSize = new Size(644, 62),
+                AutoSize = true
+            };
+
+            _lblHeroRating = new Label
+            {
+                Text = "★ Đang tải đánh giá khán giả...",
+                Font = new Font("Segoe UI", 9.8F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(251, 191, 36),
+                Location = new Point(274, lblMovieTitle.Bottom + 4),
                 AutoSize = true
             };
 
             // Bảng thông tin chi tiết căn hàng sạch đẹp (giống bố cục CGV)
             TableLayoutPanel tblInfo = new TableLayoutPanel
             {
-                Location = new Point(274, 88),
+                Location = new Point(274, _lblHeroRating.Bottom + 8),
                 Size = new Size(644, 236),
                 ColumnCount = 2,
                 RowCount = 7,
@@ -175,27 +200,57 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             AddInfoRow(tblInfo, 5, "Ngôn ngữ:", SafeText(_movie.Language, "Tiếng Việt"), false);
             AddInfoRow(tblInfo, 6, "Rated:", PosterHelper.GetAgeRatingDescription(_movie), true);
 
-            // Nút MUA VÉ màu đỏ nổi bật giống mẫu CGV
+            bool isComingSoon = PosterHelper.IsComingSoonMovie(_movie);
+
+            // Nút MUA VÉ màu đỏ nổi bật giống mẫu CGV (hoặc khóa nếu phim Sắp chiếu)
             Button btnBuyTicket = new Button
             {
-                Text = "MUA VÉ",
-                BackColor = Color.FromArgb(220, 38, 38),
-                ForeColor = Color.White,
+                Text = isComingSoon ? "SẮP KHỞI CHIẾU" : "MUA VÉ",
+                Enabled = !isComingSoon,
+                BackColor = isComingSoon ? Color.FromArgb(51, 65, 85) : Color.FromArgb(220, 38, 38),
+                ForeColor = isComingSoon ? Color.FromArgb(251, 191, 36) : Color.White,
                 FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 11.5F, FontStyle.Bold),
-                Cursor = Cursors.Hand,
+                Font = new Font("Segoe UI", 11F, FontStyle.Bold),
+                Cursor = isComingSoon ? Cursors.Default : Cursors.Hand,
                 Location = new Point(274, 336),
                 Size = new Size(190, 44)
             };
-            btnBuyTicket.FlatAppearance.BorderSize = 0;
-            btnBuyTicket.Click += BtnBuyTicket_Click;
+            btnBuyTicket.FlatAppearance.BorderSize = isComingSoon ? 1 : 0;
+            btnBuyTicket.FlatAppearance.BorderColor = Color.FromArgb(71, 85, 105);
+            if (!isComingSoon)
+            {
+                btnBuyTicket.Click += BtnBuyTicket_Click;
+            }
+
+            Button btnLiveChat = new Button
+            {
+                Text = "Thảo luận phim (Live)",
+                BackColor = Color.FromArgb(2, 132, 199),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 10F, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                Location = new Point(478, 336),
+                Size = new Size(192, 44)
+            };
+            btnLiveChat.FlatAppearance.BorderSize = 0;
+            btnLiveChat.Click += (s, e) =>
+            {
+                using (FrmMovieChat chatForm = new FrmMovieChat(_movie))
+                {
+                    chatForm.ShowDialog(this);
+                }
+            };
 
             Label lblHint = new Label
             {
-                Text = "Chọn ngày và suất chiếu để giữ ghế thời gian thực",
-                ForeColor = Color.FromArgb(148, 163, 184),
-                Font = new Font("Segoe UI", 9.5F, FontStyle.Italic),
-                Location = new Point(478, 348),
+                Text = isComingSoon
+                    ? "Phim chưa mở bán vé • Vẫn có thể xem chi tiết & thảo luận"
+                    : "Giữ ghế thời gian thực • Chat cùng khán giả",
+                ForeColor = isComingSoon ? Color.FromArgb(251, 191, 36) : Color.FromArgb(148, 163, 184),
+                Font = new Font("Segoe UI", 9F, FontStyle.Italic),
+                Location = new Point(682, 342),
+                MaximumSize = new Size(242, 0),
                 AutoSize = true
             };
 
@@ -203,20 +258,20 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             pnlHero.Controls.Add(lblBadgeAge);
             pnlHero.Controls.Add(lblBadgeFormat);
             pnlHero.Controls.Add(lblMovieTitle);
+            pnlHero.Controls.Add(_lblHeroRating);
             pnlHero.Controls.Add(tblInfo);
             pnlHero.Controls.Add(btnBuyTicket);
+            pnlHero.Controls.Add(btnLiveChat);
             pnlHero.Controls.Add(lblHint);
 
-            // Điều chỉnh vị trí tblInfo nếu tiêu đề phim dài 2 dòng
-            int titleBottom = lblMovieTitle.Bottom + 8;
-            if (titleBottom > 92)
-            {
-                tblInfo.Location = new Point(274, titleBottom);
-                int desiredHeroHeight = Math.Max(396, tblInfo.Bottom + 64);
-                pnlHero.Size = new Size(940, desiredHeroHeight);
-                btnBuyTicket.Location = new Point(274, pnlHero.Height - 58);
-                lblHint.Location = new Point(478, pnlHero.Height - 46);
-            }
+            // Điều chỉnh vị trí tblInfo động theo chiều cao tiêu đề + điểm sao
+            _lblHeroRating.Location = new Point(274, lblMovieTitle.Bottom + 4);
+            tblInfo.Location = new Point(274, _lblHeroRating.Bottom + 8);
+            int desiredHeroHeight = Math.Max(410, tblInfo.Bottom + 66);
+            pnlHero.Size = new Size(940, desiredHeroHeight);
+            btnBuyTicket.Location = new Point(274, pnlHero.Height - 56);
+            btnLiveChat.Location = new Point(478, pnlHero.Height - 56);
+            lblHint.Location = new Point(682, pnlHero.Height - 44);
 
             // Khối Nội dung tóm tắt phía dưới (ribbon đỏ "Chi tiết" + đoạn tóm tắt)
             Panel pnlSynopsis = new Panel
@@ -251,18 +306,141 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             pnlSynopsis.Controls.Add(lblDescription);
             pnlSynopsis.Height = Math.Max(148, lblDescription.Bottom + 24);
 
-            // Khoảng đệm dưới để thanh cuộn thoải mái
-            Panel bottomSpacer = new Panel
+            // Khối Đánh Giá & Bình Luận Khán Giả
+            _pnlReviewsSection = new Panel
             {
-                Location = new Point(32, pnlSynopsis.Bottom + 8),
-                Size = new Size(940, 16),
+                BackColor = Color.FromArgb(24, 36, 56),
+                Location = new Point(32, pnlSynopsis.Bottom + 16),
+                Size = new Size(940, 360)
+            };
+
+            Label lblReviewRibbon = new Label
+            {
+                Text = "Đánh Giá & Bình Luận Khán Giả",
+                BackColor = Color.FromArgb(217, 119, 6),
+                ForeColor = Color.White,
+                Font = new Font("Segoe UI", 10.5F, FontStyle.Bold),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Location = new Point(330, 14),
+                Size = new Size(280, 32)
+            };
+
+            Panel pnlCompose = new Panel
+            {
+                BackColor = Color.FromArgb(15, 23, 42),
+                Location = new Point(24, 58),
+                Size = new Size(892, 134)
+            };
+
+            Label lblChooseStar = new Label
+            {
+                Text = "Chấm điểm của bạn:",
+                Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(203, 213, 225),
+                Location = new Point(14, 14),
+                AutoSize = true
+            };
+
+            for (int i = 0; i < 5; i++)
+            {
+                int starValue = i + 1;
+                Button starBtn = new Button
+                {
+                    Text = "★",
+                    Location = new Point(160 + i * 36, 6),
+                    Size = new Size(34, 34),
+                    FlatStyle = FlatStyle.Flat,
+                    BackColor = Color.Transparent,
+                    ForeColor = Color.FromArgb(251, 191, 36),
+                    Font = new Font("Segoe UI", 16F, FontStyle.Bold),
+                    Cursor = Cursors.Hand
+                };
+                starBtn.FlatAppearance.BorderSize = 0;
+                starBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(30, 41, 59);
+                starBtn.Click += (s, e) => SelectStars(starValue);
+                _starButtons[i] = starBtn;
+                pnlCompose.Controls.Add(starBtn);
+            }
+
+            _lblStarDesc = new Label
+            {
+                Text = "5/5 — Xuất sắc!",
+                Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(253, 224, 71),
+                Location = new Point(352, 14),
+                AutoSize = true
+            };
+
+            _lblReviewStatus = new Label
+            {
+                Text = "",
+                Font = new Font("Segoe UI", 8.8F),
+                ForeColor = Color.FromArgb(148, 163, 184),
+                TextAlign = ContentAlignment.MiddleRight,
+                Location = new Point(540, 14),
+                Size = new Size(338, 20)
+            };
+
+            _txtReviewComment = new TextBox
+            {
+                Location = new Point(14, 48),
+                Size = new Size(712, 72),
+                Multiline = true,
+                MaxLength = 1000,
+                BackColor = Color.FromArgb(30, 41, 59),
+                ForeColor = Color.White,
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = new Font("Segoe UI", 9.5F)
+            };
+
+            _btnSubmitReview = new Button
+            {
+                Text = "Gửi đánh giá",
+                Location = new Point(738, 48),
+                Size = new Size(140, 72),
+                BackColor = Color.FromArgb(22, 163, 74),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 10F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            _btnSubmitReview.FlatAppearance.BorderSize = 0;
+            _btnSubmitReview.Click += async (s, e) => await SubmitReviewAsync();
+
+            pnlCompose.Controls.Add(lblChooseStar);
+            pnlCompose.Controls.Add(_lblStarDesc);
+            pnlCompose.Controls.Add(_lblReviewStatus);
+            pnlCompose.Controls.Add(_txtReviewComment);
+            pnlCompose.Controls.Add(_btnSubmitReview);
+
+            _flpReviewsList = new FlowLayoutPanel
+            {
+                Location = new Point(24, 204),
+                Size = new Size(892, 140),
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = Color.Transparent
+            };
+
+            _pnlReviewsSection.Controls.Add(lblReviewRibbon);
+            _pnlReviewsSection.Controls.Add(pnlCompose);
+            _pnlReviewsSection.Controls.Add(_flpReviewsList);
+
+            // Khoảng đệm dưới để thanh cuộn thoải mái
+            _pnlBottomSpacer = new Panel
+            {
+                Location = new Point(32, _pnlReviewsSection.Bottom + 8),
+                Size = new Size(940, 20),
                 BackColor = Color.Transparent
             };
 
             pnlScroll.Controls.Add(pnlHeader);
             pnlScroll.Controls.Add(pnlHero);
             pnlScroll.Controls.Add(pnlSynopsis);
-            pnlScroll.Controls.Add(bottomSpacer);
+            pnlScroll.Controls.Add(_pnlReviewsSection);
+            pnlScroll.Controls.Add(_pnlBottomSpacer);
 
             Controls.Add(pnlScroll);
             Controls.Add(_stsMain);
@@ -270,7 +448,255 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             AcceptButton = btnBuyTicket;
             CancelButton = btnBackTop;
 
+            SelectStars(5);
             StatusBarHelper.Attach(this, _tsslServer, _tsslEndpoint);
+            Load += async (s, e) => await LoadReviewsAsync();
+        }
+
+        private void SelectStars(int stars)
+        {
+            _selectedStars = Math.Max(1, Math.Min(5, stars));
+            for (int i = 0; i < 5; i++)
+            {
+                if (_starButtons[i] != null)
+                {
+                    _starButtons[i].ForeColor = (i < _selectedStars)
+                        ? Color.FromArgb(251, 191, 36)
+                        : Color.FromArgb(71, 85, 105);
+                }
+            }
+
+            string[] labels = { "1/5 — Tệ", "2/5 — Chưa ấn tượng", "3/5 — Khá ổn", "4/5 — Rất hay", "5/5 — Xuất sắc!" };
+            if (_lblStarDesc != null)
+                _lblStarDesc.Text = labels[_selectedStars - 1];
+        }
+
+        private async Task LoadReviewsAsync()
+        {
+            if (AppSession.Connection == null || !AppSession.Connection.IsConnected)
+            {
+                _lblHeroRating.Text = "★ Chưa kết nối Server để tải đánh giá";
+                return;
+            }
+
+            try
+            {
+                ProtocolMessage req = new ProtocolMessage
+                {
+                    MessageType = MessageTypes.GET_MOVIE_REVIEWS,
+                    UserId = AppSession.UserId,
+                    Data = JObject.FromObject(new GetMovieReviewsPayload { MovieId = _movie.MovieId })
+                };
+                ProtocolMessage resp = await AppSession.Connection.SendRequestAsync(req);
+                if (IsDisposed || Disposing) return;
+
+                if (resp != null && resp.Status == ResponseStatus.SUCCESS)
+                {
+                    MovieReviewSummaryModel summary = resp.GetData<MovieReviewSummaryModel>();
+                    RenderReviewSummary(summary);
+                }
+                else
+                {
+                    _lblHeroRating.Text = "★ Chưa có đánh giá";
+                }
+            }
+            catch
+            {
+                if (!IsDisposed && !Disposing)
+                    _lblHeroRating.Text = "★ Không thể tải đánh giá";
+            }
+        }
+
+        private async Task SubmitReviewAsync()
+        {
+            if (AppSession.Connection == null || !AppSession.Connection.IsConnected)
+            {
+                MessageBox.Show("Chưa kết nối tới Server.", "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            string comment = _txtReviewComment.Text != null ? _txtReviewComment.Text.Trim() : string.Empty;
+            _btnSubmitReview.Enabled = false;
+            _lblReviewStatus.Text = "Đang gửi đánh giá...";
+            _lblReviewStatus.ForeColor = Color.FromArgb(147, 197, 253);
+
+            try
+            {
+                ProtocolMessage req = new ProtocolMessage
+                {
+                    MessageType = MessageTypes.ADD_MOVIE_REVIEW,
+                    UserId = AppSession.UserId,
+                    Data = JObject.FromObject(new AddMovieReviewPayload
+                    {
+                        MovieId = _movie.MovieId,
+                        Rating = _selectedStars,
+                        Comment = comment
+                    })
+                };
+
+                ProtocolMessage resp = await AppSession.Connection.SendRequestAsync(req);
+                if (IsDisposed || Disposing) return;
+
+                if (resp != null && resp.Status == ResponseStatus.SUCCESS)
+                {
+                    MovieReviewSummaryModel summary = resp.Data?["Summary"]?.ToObject<MovieReviewSummaryModel>();
+                    if (summary != null)
+                        RenderReviewSummary(summary);
+                    else
+                        await LoadReviewsAsync();
+
+                    _lblReviewStatus.Text = "Đã lưu đánh giá của bạn!";
+                    _lblReviewStatus.ForeColor = Color.FromArgb(74, 222, 128);
+                }
+                else
+                {
+                    string err = resp != null ? resp.Data?["Message"]?.ToString() : null;
+                    _lblReviewStatus.Text = err ?? "Không thể gửi đánh giá.";
+                    _lblReviewStatus.ForeColor = Color.FromArgb(248, 113, 113);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed && !Disposing)
+                {
+                    _lblReviewStatus.Text = "Lỗi: " + ex.Message;
+                    _lblReviewStatus.ForeColor = Color.FromArgb(248, 113, 113);
+                }
+            }
+            finally
+            {
+                if (!IsDisposed && !Disposing)
+                    _btnSubmitReview.Enabled = true;
+            }
+        }
+
+        private void RenderReviewSummary(MovieReviewSummaryModel summary)
+        {
+            if (summary == null)
+            {
+                _lblHeroRating.Text = "★ Chưa có đánh giá";
+                return;
+            }
+
+            if (summary.ReviewCount > 0)
+            {
+                _lblHeroRating.Text = string.Format("★ {0:0.0} / 5.0  ({1} đánh giá từ khán giả)", summary.AverageRating, summary.ReviewCount);
+            }
+            else
+            {
+                _lblHeroRating.Text = "★ Chưa có đánh giá — Hãy là người đầu tiên chấm điểm phim này!";
+            }
+
+            // Kiểm tra xem người dùng hiện tại đã từng đánh giá phim này chưa
+            MovieReviewModel myReview = summary.Reviews != null
+                ? summary.Reviews.FirstOrDefault(r =>
+                    string.Equals(r.UserId, AppSession.UserId, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(r.Username, AppSession.Username, StringComparison.OrdinalIgnoreCase))
+                : null;
+
+            if (myReview != null)
+            {
+                _btnSubmitReview.Text = "Cập nhật\nđánh giá";
+                SelectStars(myReview.Rating);
+                if (string.IsNullOrWhiteSpace(_txtReviewComment.Text) && !string.IsNullOrWhiteSpace(myReview.Comment))
+                    _txtReviewComment.Text = myReview.Comment;
+            }
+            else
+            {
+                _btnSubmitReview.Text = "Gửi đánh giá";
+            }
+
+            _flpReviewsList.SuspendLayout();
+            _flpReviewsList.Controls.Clear();
+
+            if (summary.Reviews == null || summary.Reviews.Count == 0)
+            {
+                Label lblEmpty = new Label
+                {
+                    Text = "Chưa có bình luận nào cho bộ phim này. Hãy chấm sao và chia sẻ cảm nhận của bạn ở trên!",
+                    ForeColor = Color.FromArgb(148, 163, 184),
+                    Font = new Font("Segoe UI", 9.5F, FontStyle.Italic),
+                    Size = new Size(880, 36),
+                    TextAlign = ContentAlignment.MiddleLeft
+                };
+                _flpReviewsList.Controls.Add(lblEmpty);
+            }
+            else
+            {
+                foreach (MovieReviewModel rev in summary.Reviews)
+                {
+                    Panel card = new Panel
+                    {
+                        Width = 886,
+                        BackColor = Color.FromArgb(15, 23, 42),
+                        Margin = new Padding(0, 0, 0, 10),
+                        Padding = new Padding(14, 10, 14, 10)
+                    };
+
+                    string displayName = string.IsNullOrWhiteSpace(rev.FullName) ? rev.Username : rev.FullName;
+                    Label lblAuthor = new Label
+                    {
+                        Text = displayName + " (@" + rev.Username + ")",
+                        Font = new Font("Segoe UI", 9.8F, FontStyle.Bold),
+                        ForeColor = Color.White,
+                        Location = new Point(14, 10),
+                        AutoSize = true
+                    };
+                    card.Controls.Add(lblAuthor);
+
+                    int badgeLeft = lblAuthor.Right + 10;
+                    if (rev.HasPurchasedTicket)
+                    {
+                        Label lblVerified = new Label
+                        {
+                            Text = "✓ Đã mua vé",
+                            BackColor = Color.FromArgb(20, 83, 45),
+                            ForeColor = Color.FromArgb(134, 239, 172),
+                            Font = new Font("Segoe UI", 8F, FontStyle.Bold),
+                            TextAlign = ContentAlignment.MiddleCenter,
+                            Location = new Point(badgeLeft, 10),
+                            Size = new Size(86, 20)
+                        };
+                        card.Controls.Add(lblVerified);
+                    }
+
+                    string starStr = new string('★', Math.Max(1, Math.Min(5, rev.Rating))) +
+                                     new string('☆', 5 - Math.Max(1, Math.Min(5, rev.Rating)));
+                    Label lblStars = new Label
+                    {
+                        Text = starStr + "  •  " + rev.UpdatedAt.ToString("dd/MM/yyyy HH:mm"),
+                        Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                        ForeColor = Color.FromArgb(251, 191, 36),
+                        TextAlign = ContentAlignment.MiddleRight,
+                        Location = new Point(560, 10),
+                        Size = new Size(312, 20)
+                    };
+                    card.Controls.Add(lblStars);
+
+                    string commentText = string.IsNullOrWhiteSpace(rev.Comment)
+                        ? "(Không có nội dung nhận xét)"
+                        : rev.Comment;
+                    Label lblBody = new Label
+                    {
+                        Text = commentText,
+                        Font = new Font("Segoe UI", 9.5F),
+                        ForeColor = string.IsNullOrWhiteSpace(rev.Comment)
+                            ? Color.FromArgb(100, 116, 139)
+                            : Color.FromArgb(226, 232, 240),
+                        Location = new Point(14, 36),
+                        MaximumSize = new Size(858, 0),
+                        AutoSize = true
+                    };
+                    card.Controls.Add(lblBody);
+                    card.Height = Math.Max(68, lblBody.Bottom + 12);
+
+                    _flpReviewsList.Controls.Add(card);
+                }
+            }
+
+            _flpReviewsList.ResumeLayout(true);
+            _pnlReviewsSection.Height = Math.Max(260, _flpReviewsList.Bottom + 20);
+            _pnlBottomSpacer.Location = new Point(32, _pnlReviewsSection.Bottom + 8);
         }
 
         private static string SafeText(string value, string fallback)
@@ -311,6 +737,9 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
         private void BtnBuyTicket_Click(object sender, EventArgs e)
         {
+            if (PosterHelper.IsComingSoonMovie(_movie))
+                return;
+
             FrmShowtime showtimeForm = new FrmShowtime(_movie);
             Hide();
 

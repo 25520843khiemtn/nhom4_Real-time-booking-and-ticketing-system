@@ -20,11 +20,24 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             txtMessage.MaxLength = 300;
 
             Load += FrmAI_Load;
+            FormClosed += FrmAI_FormClosed;
+            AppSession.Reconnected += AppSession_Reconnected;
             btnBack.Click += (s, e) => Close();
             btnSend.Click += async (s, e) => await SendPromptAsync(txtMessage.Text);
             btnHotMovies.Click += async (s, e) => await SendPromptAsync(btnHotMovies.Text);
             btnFamilyMovies.Click += async (s, e) => await SendPromptAsync(btnFamilyMovies.Text);
             btnTonightShowtimes.Click += async (s, e) => await SendPromptAsync(btnTonightShowtimes.Text);
+        }
+
+        private void AppSession_Reconnected()
+        {
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
+            try { BeginInvoke(new Action(UpdateConnectionStatus)); } catch { }
+        }
+
+        private void FrmAI_FormClosed(object sender, FormClosedEventArgs e)
+        {
+            AppSession.Reconnected -= AppSession_Reconnected;
         }
 
         private void FrmAI_Load(object sender, EventArgs e)

@@ -417,12 +417,11 @@ namespace nhom4_Real_time_booking_and_ticketing_system.Network
                     if (message == null)
                         continue;
 
-                    // Cập nhật ServerId nếu Server có gửi.
+                    // Cập nhật ServerId nếu Server có gửi (cô lập lỗi subscriber để không đánh sập ReadLoop).
                     if (!string.IsNullOrWhiteSpace(message.ServerId))
                     {
                         ServerId = message.ServerId;
-
-                        ServerIdChanged?.Invoke(ServerId);
+                        try { ServerIdChanged?.Invoke(ServerId); } catch { }
                     }
 
                     // Tìm yêu cầu đang chờ theo RequestId.
@@ -437,8 +436,8 @@ namespace nhom4_Real_time_booking_and_ticketing_system.Network
                     }
                     else
                     {
-                        // Thông điệp không phải phản hồi đang chờ.
-                        MessageReceived?.Invoke(message);
+                        // Thông điệp không phải phản hồi đang chờ (cô lập lỗi UI subscriber).
+                        try { MessageReceived?.Invoke(message); } catch { }
                     }
                 }
             }

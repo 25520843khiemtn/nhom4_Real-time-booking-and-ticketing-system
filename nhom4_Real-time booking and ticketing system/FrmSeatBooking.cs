@@ -31,6 +31,8 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             new Dictionary<string, DateTime>();
 
         private readonly ShowtimeModel _selectedShowtime;
+        private readonly ToolTip _seatToolTip = new ToolTip();
+        private Label _lblLiveWatchers;
 
         private bool _loadingSeats = false;
         private bool _seatMapBuiltFromServer = false;
@@ -52,6 +54,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
             _selectedShowtime = selectedShowtime;
 
+            AddSeatTierLegendBar();
             BuildSeatMap();
 
             Load -= FrmSeatBooking_Load;
@@ -87,6 +90,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 _selectedShowtime.RoomName + " - " +
                 _selectedShowtime.StartTime.ToString("dd/MM/yyyy HH:mm");
 
+            AddLiveWatchersBadge();
             UpdateSummary();
         }
 
@@ -113,21 +117,140 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 tlpSeatMap.RowStyles.Add(new RowStyle(SizeType.Percent, rowPercent));
         }
 
+        private void AddLiveWatchersBadge()
+        {
+            if (lblShowInfo != null)
+            {
+                lblShowInfo.Size = new Size(344, 32);
+                lblShowInfo.AutoEllipsis = true;
+            }
+
+            _lblLiveWatchers = new Label
+            {
+                Text = "● Đang có 1 người xem suất chiếu này",
+                Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(253, 224, 71),
+                BackColor = Color.FromArgb(30, 41, 59),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Location = new Point(384, 18),
+                Size = new Size(276, 28)
+            };
+            Controls.Add(_lblLiveWatchers);
+            _lblLiveWatchers.BringToFront();
+            if (btnBack != null)
+                btnBack.BringToFront();
+        }
+
+        private void NotifyViewingShowtimeAsync(int showtimeId)
+        {
+            if (AppSession.Connection == null || !AppSession.Connection.IsConnected)
+                return;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await AppSession.Connection.SendRequestAsync(new ProtocolMessage
+                    {
+                        MessageType = MessageTypes.VIEW_SHOWTIME,
+                        UserId = AppSession.UserId,
+                        Data = JObject.FromObject(new ViewShowtimePayload { ShowtimeId = showtimeId })
+                    });
+                }
+                catch { }
+            });
+        }
+
+        private void AddSeatTierLegendBar()
+        {
+            Panel pnlTierLegend = new Panel
+            {
+                Location = new Point(32, 500),
+                Size = new Size(760, 38),
+                BackColor = Color.FromArgb(24, 36, 56)
+            };
+
+            FlowLayoutPanel flp = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Padding = new Padding(12, 7, 12, 5),
+                BackColor = Color.Transparent
+            };
+
+            AddTierLegendChip(flp, Color.White, Color.FromArgb(148, 163, 184),
+                "A–B: Thường (" + _selectedShowtime.TicketPrice.ToString("N0") + "đ)");
+            AddTierLegendChip(flp, Color.FromArgb(254, 243, 199), Color.FromArgb(245, 158, 11),
+                "C–E: VIP (+" + CinemaPricingCatalog.VipSurcharge.ToString("N0") + "đ)");
+            AddTierLegendChip(flp, Color.FromArgb(252, 231, 243), Color.FromArgb(236, 72, 153),
+                "F: Couple (+" + CinemaPricingCatalog.CoupleSurchargePerSeat.ToString("N0") + "đ/ghế • theo cặp)");
+
+            pnlTierLegend.Controls.Add(flp);
+            Controls.Add(pnlTierLegend);
+            pnlTierLegend.BringToFront();
+        }
+
+        private static void AddTierLegendChip(FlowLayoutPanel host, Color fill, Color border, string text)
+        {
+            Panel swatch = new Panel
+            {
+                Size = new Size(18, 18),
+                BackColor = fill,
+                Margin = new Padding(0, 2, 6, 0)
+            };
+            swatch.Paint += (s, e) =>
+            {
+                using (Pen pen = new Pen(border, 2f))
+                {
+                    e.Graphics.DrawRectangle(pen, 1, 1, swatch.Width - 2, swatch.Height - 2);
+                }
+            };
+
+            Label lbl = new Label
+            {
+                Text = text,
+                AutoSize = true,
+                ForeColor = Color.FromArgb(226, 232, 240),
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                Margin = new Padding(0, 2, 18, 0)
+            };
+
+            host.Controls.Add(swatch);
+            host.Controls.Add(lbl);
+        }
+
         private void AddSeatButton(string seatId, int col, int row)
         {
+            SeatTier tier = CinemaPricingCatalog.GetSeatTier(seatId);
+            Padding margin = new Padding(4);
+            if (tier == SeatTier.Couple)
+            {
+                // Ghép trực quan theo từng cặp F1-F2, F3-F4, F5-F6, F7-F8
+                bool isLeftOfPair = (col % 2 == 0);
+                margin = isLeftOfPair ? new Padding(6, 4, 1, 4) : new Padding(1, 4, 6, 4);
+            }
+
             Button btn = new Button
             {
                 Name = "btnSeat_" + seatId,
-                Text = seatId,
+                Text = tier == SeatTier.Couple ? seatId + "\n♥" : (tier == SeatTier.Vip ? seatId + "\nVIP" : seatId),
                 Tag = seatId,
                 Dock = DockStyle.Fill,
-                Margin = new Padding(4),
+                Margin = margin,
                 FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                Font = new Font("Segoe UI", tier == SeatTier.Standard ? 9F : 8F, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
-            btn.FlatAppearance.BorderSize = 0;
             btn.Click += SeatButton_Click;
+
+            decimal price = CinemaPricingCatalog.CalculateSeatPrice(_selectedShowtime.TicketPrice, seatId);
+            string tip = tier == SeatTier.Couple
+                ? string.Format("Ghế đôi {0} • Hạng Couple (+{1:N0}đ/ghế) • {2:N0} đ/ghế (tự chọn cả cặp)", seatId, CinemaPricingCatalog.CoupleSurchargePerSeat, price)
+                : (tier == SeatTier.Vip
+                    ? string.Format("Ghế {0} • Hạng VIP (+{1:N0}đ) • {2:N0} đ", seatId, CinemaPricingCatalog.VipSurcharge, price)
+                    : string.Format("Ghế {0} • Hạng Thường • {1:N0} đ", seatId, price));
+            _seatToolTip.SetToolTip(btn, tip);
 
             tlpSeatMap.Controls.Add(btn, col, row);
             SetSeatState(seatId, SeatState.Available);
@@ -247,30 +370,54 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 return;
 
             _seatStates[id] = state;
+            SeatTier tier = CinemaPricingCatalog.GetSeatTier(id);
 
             switch (state)
             {
                 case SeatState.Mine:
                     btn.BackColor = Color.FromArgb(37, 99, 235);
                     btn.ForeColor = Color.White;
+                    btn.FlatAppearance.BorderSize = 2;
+                    btn.FlatAppearance.BorderColor = Color.FromArgb(147, 197, 253);
                     btn.Enabled = true;
                     break;
 
                 case SeatState.HeldByOther:
                     btn.BackColor = Color.FromArgb(234, 179, 8);
                     btn.ForeColor = Color.Black;
+                    btn.FlatAppearance.BorderSize = 0;
                     btn.Enabled = false;
                     break;
 
                 case SeatState.Sold:
                     btn.BackColor = Color.FromArgb(249, 115, 22);
                     btn.ForeColor = Color.White;
+                    btn.FlatAppearance.BorderSize = 0;
                     btn.Enabled = false;
                     break;
 
                 default:
-                    btn.BackColor = Color.White;
-                    btn.ForeColor = Color.Black;
+                    if (tier == SeatTier.Vip)
+                    {
+                        btn.BackColor = Color.FromArgb(254, 243, 199);
+                        btn.ForeColor = Color.FromArgb(146, 64, 14);
+                        btn.FlatAppearance.BorderSize = 2;
+                        btn.FlatAppearance.BorderColor = Color.FromArgb(245, 158, 11);
+                    }
+                    else if (tier == SeatTier.Couple)
+                    {
+                        btn.BackColor = Color.FromArgb(252, 231, 243);
+                        btn.ForeColor = Color.FromArgb(157, 23, 77);
+                        btn.FlatAppearance.BorderSize = 2;
+                        btn.FlatAppearance.BorderColor = Color.FromArgb(236, 72, 153);
+                    }
+                    else
+                    {
+                        btn.BackColor = Color.White;
+                        btn.ForeColor = Color.Black;
+                        btn.FlatAppearance.BorderSize = 1;
+                        btn.FlatAppearance.BorderColor = Color.FromArgb(148, 163, 184);
+                    }
                     btn.Enabled = true;
                     break;
             }
@@ -330,6 +477,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
         private async void FrmSeatBooking_Load(object sender, EventArgs e)
         {
             await LoadSeatsAsync();
+            NotifyViewingShowtimeAsync(_selectedShowtime.ShowtimeId);
         }
 
         private async Task LoadSeatsAsync()
@@ -433,20 +581,68 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
             if (state == SeatState.Mine)
             {
+                string partnerId;
+                if (CinemaPricingCatalog.TryGetCouplePartnerSeatId(seatId, out partnerId) &&
+                    _seatStates.ContainsKey(partnerId) &&
+                    _seatStates[partnerId] == SeatState.Mine)
+                {
+                    await CancelSeatAsync(seatId);
+                    if (!IsDisposed && !Disposing && _seatStates.ContainsKey(partnerId) && _seatStates[partnerId] == SeatState.Mine)
+                    {
+                        await CancelSeatAsync(partnerId);
+                    }
+                    if (!IsDisposed && !Disposing)
+                        SetMessage("Đã hủy giữ cặp ghế Couple " + seatId + " & " + partnerId + ".");
+                    return;
+                }
+
                 await CancelSeatAsync(seatId);
+                return;
+            }
+
+            // Phương án A (chuẩn CGV/Lotte): Ghế Couple hàng F tự động giữ theo cặp (F1-F2, F3-F4, F5-F6, F7-F8)
+            string couplePartner;
+            if (CinemaPricingCatalog.TryGetCouplePartnerSeatId(seatId, out couplePartner) &&
+                _seatStates.ContainsKey(couplePartner))
+            {
+                SeatState partnerState = _seatStates[couplePartner];
+                if (partnerState == SeatState.Sold || partnerState == SeatState.HeldByOther)
+                {
+                    SetMessage("Cặp ghế Couple " + seatId + "–" + couplePartner + " không còn đủ 2 ghế trống. Vui lòng chọn cặp khác.");
+                    return;
+                }
+
+                bool firstOk = await HoldSeatAsync(seatId);
+                if (!firstOk || IsDisposed || Disposing)
+                    return;
+
+                if (_seatStates.ContainsKey(couplePartner) && _seatStates[couplePartner] == SeatState.Available)
+                {
+                    bool secondOk = await HoldSeatAsync(couplePartner);
+                    if (!secondOk && !IsDisposed && !Disposing)
+                    {
+                        // Hoàn tác ghế đầu tiên để không bị lẻ cặp ghế Couple
+                        await CancelSeatAsync(seatId);
+                        SetMessage("Ghế cặp " + couplePartner + " vừa được người khác giữ, hệ thống đã nhả lại ghế " + seatId + ".");
+                        return;
+                    }
+                }
+
+                if (!IsDisposed && !Disposing)
+                    SetMessage("Đã giữ cặp ghế Couple " + seatId + " & " + couplePartner + "!");
                 return;
             }
 
             await HoldSeatAsync(seatId);
         }
 
-        private async Task HoldSeatAsync(string seatId)
+        private async Task<bool> HoldSeatAsync(string seatId)
         {
             if (AppSession.Connection == null ||
                 !AppSession.Connection.IsConnected)
             {
                 SetMessage("Mất kết nối đến Server.");
-                return;
+                return false;
             }
 
             Button btn = FindSeat(seatId);
@@ -470,7 +666,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
                 ProtocolMessage response = await AppSession.Connection.SendRequestAsync(request);
                 if (IsDisposed || Disposing)
-                    return;
+                    return false;
 
                 string message =
                     response.Data?["Message"]?.ToString();
@@ -480,7 +676,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                     SetMessage(message ?? "Không thể giữ ghế.");
 
                     await LoadSeatsAsync();
-                    return;
+                    return false;
                 }
 
                 SeatModel seat =
@@ -490,14 +686,16 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                     ApplySeatModel(seat);
 
                 SetMessage(message ?? "Giữ ghế thành công.");
+                return true;
             }
             catch (Exception ex)
             {
                 if (IsDisposed || Disposing)
-                    return;
+                    return false;
 
                 SetMessage("Lỗi giữ ghế: " + ex.Message);
                 await LoadSeatsAsync();
+                return false;
             }
             finally
             {
@@ -600,22 +798,60 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
         private void Connection_MessageReceived(ProtocolMessage message)
         {
-            if (message == null ||
-                message.MessageType != MessageTypes.SEAT_UPDATED)
+            if (message == null)
                 return;
 
-            if (IsDisposed || !IsHandleCreated)
+            if (message.MessageType != MessageTypes.SEAT_UPDATED &&
+                message.MessageType != MessageTypes.WATCHERS_UPDATED)
                 return;
+
+            if (IsDisposed || Disposing || !IsHandleCreated)
+                return;
+
+            if (message.MessageType == MessageTypes.WATCHERS_UPDATED)
+            {
+                try { BeginInvoke(new Action<ProtocolMessage>(HandleWatchersUpdatedMessage), message); }
+                catch (ObjectDisposedException) { }
+                catch (InvalidOperationException) { }
+                return;
+            }
 
             if (InvokeRequired)
             {
-                BeginInvoke(new Action<ProtocolMessage>(
-                    HandleSeatUpdatedMessage), message);
+                try
+                {
+                    BeginInvoke(new Action<ProtocolMessage>(
+                        HandleSeatUpdatedMessage), message);
+                }
+                catch (ObjectDisposedException) { }
+                catch (InvalidOperationException) { }
             }
             else
             {
                 HandleSeatUpdatedMessage(message);
             }
+        }
+
+        private void HandleWatchersUpdatedMessage(ProtocolMessage message)
+        {
+            if (IsDisposed || Disposing || _lblLiveWatchers == null || _lblLiveWatchers.IsDisposed)
+                return;
+
+            try
+            {
+                ShowtimeWatchersPayload payload = message.GetData<ShowtimeWatchersPayload>();
+                if (payload == null || payload.ShowtimeId != _selectedShowtime.ShowtimeId)
+                    return;
+
+                int count = Math.Max(1, payload.ViewerCount);
+                _lblLiveWatchers.Text = count > 1
+                    ? string.Format("● HOT: Đang có {0} người cùng xem suất này", count)
+                    : "● Đang có 1 người xem suất chiếu này";
+                _lblLiveWatchers.ForeColor = count > 1
+                    ? Color.FromArgb(251, 113, 133)
+                    : Color.FromArgb(253, 224, 71);
+            }
+            catch { }
         }
 
         private void HandleSeatUpdatedMessage(ProtocolMessage message)
@@ -694,6 +930,37 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 return;
             }
 
+            // Bước 1: Mở Menu Bắp Nước & Mã giảm giá Voucher trước khi tạo mã QR thanh toán
+            List<ComboOrderItem> selectedCombos = null;
+            string appliedVoucher = null;
+            using (FrmComboCheckout comboForm = new FrmComboCheckout(_selectedShowtime, seatIds))
+            {
+                if (comboForm.ShowDialog(this) != DialogResult.OK)
+                {
+                    SetMessage("Đã quay lại sơ đồ ghế. Các ghế vẫn đang được giữ.");
+                    return;
+                }
+                selectedCombos = comboForm.SelectedCombos;
+                appliedVoucher = comboForm.AppliedVoucherCode;
+            }
+
+            if (IsDisposed || Disposing)
+                return;
+
+            // Kiểm tra lại danh sách ghế đang giữ & trạng thái kết nối sau khi đóng modal chọn combo
+            seatIds = _heldSeatExpiry.Keys.OrderBy(s => s).ToList();
+            if (seatIds.Count == 0)
+            {
+                SetMessage("Ghế giữ của bạn đã hết hạn trong lúc chọn bắp nước. Vui lòng chọn lại ghế.");
+                return;
+            }
+
+            if (AppSession.Connection == null || !AppSession.Connection.IsConnected)
+            {
+                SetMessage("Kết nối Server đang bị gián đoạn. Vui lòng chờ tự kết nối lại rồi bấm Thanh toán.");
+                return;
+            }
+
             btnPayment.Enabled = false;
 
             try
@@ -708,7 +975,9 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                         new CreatePaymentQrPayload
                         {
                             ShowtimeId = _selectedShowtime.ShowtimeId,
-                            SeatIds = seatIds
+                            SeatIds = seatIds,
+                            Combos = selectedCombos != null && selectedCombos.Count > 0 ? selectedCombos : null,
+                            VoucherCode = appliedVoucher
                         })
                 };
 
@@ -764,12 +1033,23 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                     string receiptLine = !string.IsNullOrEmpty(receiptPath)
                         ? "\nĐã lưu biên nhận: " + receiptPath
                         : "";
+                    string comboLine = !string.IsNullOrWhiteSpace(paymentResult.ComboSummary)
+                        ? "\nBắp nước: " + paymentResult.ComboSummary + " (+" + paymentResult.ComboTotal.ToString("N0") + " VNĐ)"
+                        : "";
+                    string voucherLine = !string.IsNullOrWhiteSpace(paymentResult.VoucherCode) && paymentResult.DiscountAmount > 0
+                        ? "\nVoucher (" + paymentResult.VoucherCode + "): -" + paymentResult.DiscountAmount.ToString("N0") + " VNĐ"
+                        : "";
+                    decimal finalPaid = paymentResult.Transaction != null
+                        ? paymentResult.Transaction.TotalPrice
+                        : paymentResult.TotalPrice;
                     MessageBox.Show(
                         "Thanh toán thành công! Đã đặt vé thành công!\n" +
                         "Suất chiếu: " + _selectedShowtime.RoomName + " - " + _selectedShowtime.StartTime.ToString("dd/MM/yyyy HH:mm") + "\n" +
-                        "Ghế: " + string.Join(", ", seatIds) + "\n" +
-                        "Tổng tiền: " + (seatIds.Count * _selectedShowtime.TicketPrice).ToString("N0") + " VNĐ\n" +
-                        "Bạn có thể xem lại trong mục Lịch sử." + receiptLine,
+                        "Ghế: " + string.Join(", ", seatIds.Select(CinemaPricingCatalog.FormatSeatWithTier)) +
+                        comboLine +
+                        voucherLine + "\n" +
+                        "Tổng thanh toán: " + finalPaid.ToString("N0") + " VNĐ\n" +
+                        "Vé điện tử kèm mã QR check-in đã được gửi về Gmail (nếu tài khoản đã xác thực email)." + receiptLine,
                         "Thanh toán thành công", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
@@ -847,7 +1127,15 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 sb.AppendLine("Phim         : " + movieTitle);
                 sb.AppendLine("Phòng chiếu  : " + (_selectedShowtime.RoomName ?? "N/A"));
                 sb.AppendLine("Suất chiếu   : " + _selectedShowtime.StartTime.ToString("dd/MM/yyyy HH:mm"));
-                sb.AppendLine("Ghế đã mua   : " + string.Join(", ", seatIds));
+                sb.AppendLine("Ghế đã mua   : " + string.Join(", ", seatIds.Select(CinemaPricingCatalog.FormatSeatWithTier)));
+                if (transaction != null && !string.IsNullOrWhiteSpace(transaction.ComboSummary))
+                {
+                    sb.AppendLine("Bắp nước     : " + transaction.ComboSummary + " (+" + transaction.ComboTotal.ToString("N0") + " VNĐ)");
+                }
+                if (transaction != null && !string.IsNullOrWhiteSpace(transaction.VoucherCode) && transaction.DiscountAmount > 0)
+                {
+                    sb.AppendLine("Voucher      : " + transaction.VoucherCode + " (-" + transaction.DiscountAmount.ToString("N0") + " VNĐ)");
+                }
                 sb.AppendLine("Tổng tiền    : " + totalPrice.ToString("N0") + " VNĐ");
                 sb.AppendLine("Thời gian in : " + DateTime.Now.ToString("dd/MM/yyyy HH:mm:ss"));
                 sb.AppendLine("Server xử lý : " + (AppSession.ServerId ?? "N/A"));
@@ -864,14 +1152,15 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
         private void UpdateSummary()
         {
-            int count = _heldSeatExpiry.Count;
+            List<string> heldSeats = _heldSeatExpiry.Keys.OrderBy(s => s).ToList();
+            int count = heldSeats.Count;
 
-            lblHeldSeats.Text = count == 0 ? "Ghế đang giữ: chưa có" : "Ghế đang giữ (" + count + "): " + string.Join(", ", _heldSeatExpiry.Keys.OrderBy(s => s));
+            lblHeldSeats.Text = count == 0
+                ? "Ghế đang giữ: chưa có"
+                : "Ghế đang giữ (" + count + "): " + string.Join(", ", heldSeats.Select(CinemaPricingCatalog.FormatSeatWithTier));
 
-            lblTotalPrice.Text =
-                "Tổng tiền: " +
-                (count * _selectedShowtime.TicketPrice).ToString("N0") +
-                " VNĐ";
+            decimal seatsTotal = heldSeats.Sum(s => CinemaPricingCatalog.CalculateSeatPrice(_selectedShowtime.TicketPrice, s));
+            lblTotalPrice.Text = "Tạm tính vé: " + seatsTotal.ToString("N0") + " VNĐ";
 
             btnPayment.Enabled = count > 0;
             btnCancelHold.Enabled = count > 0;
@@ -914,38 +1203,44 @@ namespace nhom4_Real_time_booking_and_ticketing_system
         }
         private void AppSession_Reconnected()
         {
-            if (IsDisposed || !IsHandleCreated) return;
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
 
-            BeginInvoke(new Action(async () =>
+            try
             {
-                if (IsDisposed || !IsHandleCreated) return;
-                try
+                BeginInvoke(new Action(async () =>
                 {
-                    if (AppSession.Connection != null)
+                    if (IsDisposed || Disposing || !IsHandleCreated) return;
+                    try
                     {
-                        AppSession.Connection.MessageReceived -= Connection_MessageReceived;
-                        AppSession.Connection.MessageReceived += Connection_MessageReceived;
-                    }
+                        if (AppSession.Connection != null)
+                        {
+                            AppSession.Connection.MessageReceived -= Connection_MessageReceived;
+                            AppSession.Connection.MessageReceived += Connection_MessageReceived;
+                        }
 
-                    SetMessage("Đã kết nối lại. Đang tải lại sơ đồ ghế...");
-                    await LoadSeatsAsync();
-                    if (IsDisposed) return;
+                        SetMessage("Đã kết nối lại. Đang tải lại sơ đồ ghế...");
+                        await LoadSeatsAsync();
+                        if (IsDisposed || Disposing) return;
+                        NotifyViewingShowtimeAsync(_selectedShowtime.ShowtimeId);
 
-                    if (_heldSeatExpiry.Count > 0)
-                    {
-                        SetMessage("Đã kết nối lại tới " + (AppSession.ServerId ?? "Server") + " và khôi phục " + _heldSeatExpiry.Count + " ghế đang giữ.");
+                        if (_heldSeatExpiry.Count > 0)
+                        {
+                            SetMessage("Đã kết nối lại tới " + (AppSession.ServerId ?? "Server") + " và khôi phục " + _heldSeatExpiry.Count + " ghế đang giữ.");
+                        }
+                        else
+                        {
+                            SetMessage("Đã kết nối lại tới " + (AppSession.ServerId ?? "Server") + ". Trạng thái ghế đã được cập nhật.");
+                        }
                     }
-                    else
+                    catch (Exception ex)
                     {
-                        SetMessage("Đã kết nối lại tới " + (AppSession.ServerId ?? "Server") + ". Trạng thái ghế đã được cập nhật.");
+                        if (!IsDisposed && !Disposing)
+                            SetMessage("Lỗi sau khi kết nối lại: " + ex.Message);
                     }
-                }
-                catch (Exception ex)
-                {
-                    if (!IsDisposed)
-                        SetMessage("Lỗi sau khi kết nối lại: " + ex.Message);
-                }
-            }));
+                }));
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
         }
 
         private void btnBack_Click(object sender, EventArgs e)
@@ -955,12 +1250,18 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
         private void FrmSeatBooking_FormClosed(object sender, FormClosedEventArgs e)
         {
+            NotifyViewingShowtimeAsync(0);
             AppSession.Reconnected -= AppSession_Reconnected;
             timerHold.Stop();
 
             if (AppSession.Connection != null)
             {
                 AppSession.Connection.MessageReceived -= Connection_MessageReceived;
+            }
+
+            if (_seatToolTip != null)
+            {
+                try { _seatToolTip.Dispose(); } catch { }
             }
         }
     }

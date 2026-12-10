@@ -47,6 +47,18 @@ namespace TicketBooking.Server
             public int FailedAttempts { get; set; }
         }
 
+        private sealed class PendingPasswordReset
+        {
+            public readonly object SyncRoot = new object();
+            public string Username { get; set; }
+            public string Email { get; set; }
+            public string FullName { get; set; }
+            public string OtpCode { get; set; }
+            public DateTime LastSentAtUtc { get; set; }
+            public DateTime ExpiresAtUtc { get; set; }
+            public int FailedAttempts { get; set; }
+        }
+
         private readonly BookingService _bookingService;
         private readonly IEmailSender _emailSender;
         private readonly Action<string> _log;
@@ -57,6 +69,20 @@ namespace TicketBooking.Server
 
         private readonly ConcurrentDictionary<string, PendingRegistration> _pendingByEmail =
             new ConcurrentDictionary<string, PendingRegistration>(StringComparer.OrdinalIgnoreCase);
+
+        private readonly ConcurrentDictionary<string, PendingPasswordReset> _pendingResetByEmail =
+            new ConcurrentDictionary<string, PendingPasswordReset>(StringComparer.OrdinalIgnoreCase);
+
+        // Bảng cooldown độc lập: không bị xóa khi phiên OTP hủy do nhập sai 5 lần
+        private readonly ConcurrentDictionary<string, DateTime> _registerCooldownByEmail =
+            new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+
+        private readonly ConcurrentDictionary<string, DateTime> _resetCooldownByEmail =
+            new ConcurrentDictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+
+        // Khóa chống race condition gửi đồng thời nhiều email OTP cho cùng 1 địa chỉ
+        private readonly ConcurrentDictionary<string, byte> _inFlightEmails =
+            new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
 
         public RegistrationOtpManager(
             BookingService bookingService,
@@ -162,11 +188,11 @@ namespace TicketBooking.Server
 
             DateTime nowUtc = _utcNowProvider();
 
-            // Kiểm tra cooldown gửi lại mã theo email
-            PendingRegistration existingForEmail;
-            if (_pendingByEmail.TryGetValue(normalizedEmail, out existingForEmail))
+            // Kiểm tra cooldown gửi lại mã theo email (bảng độc lập, không bị xóa khi sai 5 lần)
+            DateTime lastRegSentUtc;
+            if (_registerCooldownByEmail.TryGetValue(normalizedEmail, out lastRegSentUtc))
             {
-                double elapsedSeconds = (nowUtc - existingForEmail.LastSentAtUtc).TotalSeconds;
+                double elapsedSeconds = (nowUtc - lastRegSentUtc).TotalSeconds;
                 if (elapsedSeconds >= 0 && elapsedSeconds < _resendCooldownSeconds)
                 {
                     int waitSeconds = (int)Math.Ceiling(_resendCooldownSeconds - elapsedSeconds);
@@ -186,49 +212,64 @@ namespace TicketBooking.Server
                 }
             }
 
-            string otpCode = GenerateNumericOtp(6);
-            string passwordHash = BCrypt.Net.BCrypt.HashPassword(plainPassword);
-
-            EmailSendResult sendResult = await _emailSender
-                .SendRegistrationOtpAsync(normalizedEmail, normalizedFullName, normalizedUsername, otpCode, _otpExpirySeconds)
-                .ConfigureAwait(false);
-
-            if (sendResult == null || !sendResult.Success)
+            string inFlightKey = "REG:" + normalizedEmail;
+            if (!_inFlightEmails.TryAdd(inFlightKey, 1))
             {
-                return FailRequest(sendResult != null && !string.IsNullOrWhiteSpace(sendResult.ErrorMessage)
-                    ? sendResult.ErrorMessage
-                    : "Không thể gửi mã xác nhận qua Gmail.");
+                return FailRequest("Hệ thống đang gửi mã xác nhận tới Gmail này. Vui lòng chờ giây lát.");
             }
 
-            DateTime sentUtc = _utcNowProvider();
-            PendingRegistration pending = new PendingRegistration
+            try
             {
-                Username = normalizedUsername,
-                Email = normalizedEmail,
-                FullName = normalizedFullName,
-                PasswordHash = passwordHash,
-                OtpCode = otpCode,
-                LastSentAtUtc = sentUtc,
-                ExpiresAtUtc = sentUtc.AddSeconds(_otpExpirySeconds),
-                FailedAttempts = 0
-            };
+                string otpCode = GenerateNumericOtp(6);
+                string passwordHash = BCrypt.Net.BCrypt.HashPassword(plainPassword);
 
-            _pendingByEmail[normalizedEmail] = pending;
+                EmailSendResult sendResult = await _emailSender
+                    .SendRegistrationOtpAsync(normalizedEmail, normalizedFullName, normalizedUsername, otpCode, _otpExpirySeconds)
+                    .ConfigureAwait(false);
 
-            string masked = MaskEmail(normalizedEmail);
-            string successMessage = sendResult.UsedDevLogFallback
-                ? $"Server đang chạy chế độ dự phòng (AllowDevOtpInServerLog). Vui lòng xem mã OTP 6 số trên cửa sổ Log của Server cho {masked}."
-                : $"Đã gửi mã xác nhận 6 chữ số tới {masked}. Vui lòng kiểm tra hộp thư đến (hoặc Spam).";
+                if (sendResult == null || !sendResult.Success)
+                {
+                    return FailRequest(sendResult != null && !string.IsNullOrWhiteSpace(sendResult.ErrorMessage)
+                        ? sendResult.ErrorMessage
+                        : "Không thể gửi mã xác nhận qua Gmail.");
+                }
 
-            return new OtpRequestResult
+                DateTime sentUtc = _utcNowProvider();
+                _registerCooldownByEmail[normalizedEmail] = sentUtc;
+                PendingRegistration pending = new PendingRegistration
+                {
+                    Username = normalizedUsername,
+                    Email = normalizedEmail,
+                    FullName = normalizedFullName,
+                    PasswordHash = passwordHash,
+                    OtpCode = otpCode,
+                    LastSentAtUtc = sentUtc,
+                    ExpiresAtUtc = sentUtc.AddSeconds(_otpExpirySeconds),
+                    FailedAttempts = 0
+                };
+
+                _pendingByEmail[normalizedEmail] = pending;
+
+                string masked = MaskEmail(normalizedEmail);
+                string successMessage = sendResult.UsedDevLogFallback
+                    ? $"Server đang chạy chế độ dự phòng (AllowDevOtpInServerLog). Vui lòng xem mã OTP 6 số trên cửa sổ Log của Server cho {masked}."
+                    : $"Đã gửi mã xác nhận 6 chữ số tới {masked}. Vui lòng kiểm tra hộp thư đến (hoặc Spam).";
+
+                return new OtpRequestResult
+                {
+                    Success = true,
+                    Message = successMessage,
+                    MaskedEmail = masked,
+                    ExpiresInSeconds = _otpExpirySeconds,
+                    ResendCooldownSeconds = _resendCooldownSeconds,
+                    UsedDevLogFallback = sendResult.UsedDevLogFallback
+                };
+            }
+            finally
             {
-                Success = true,
-                Message = successMessage,
-                MaskedEmail = masked,
-                ExpiresInSeconds = _otpExpirySeconds,
-                ResendCooldownSeconds = _resendCooldownSeconds,
-                UsedDevLogFallback = sendResult.UsedDevLogFallback
-            };
+                byte removedFlag;
+                _inFlightEmails.TryRemove(inFlightKey, out removedFlag);
+            }
         }
 
         public OtpVerifyResult VerifyOtpAndRegister(string email, string otpCode)
@@ -318,6 +359,169 @@ namespace TicketBooking.Server
             }
         }
 
+        public async Task<OtpRequestResult> RequestPasswordResetOtpAsync(string email)
+        {
+            CleanupExpired();
+
+            string normalizedEmail = NormalizeEmail(email);
+            if (!IsValidGmailAddress(normalizedEmail))
+            {
+                return FailRequest("Vui lòng nhập địa chỉ Gmail hợp lệ (ví dụ: tenban@gmail.com).");
+            }
+
+            string username;
+            string fullName;
+            if (!_bookingService.TryGetUserByEmail(normalizedEmail, out username, out fullName))
+            {
+                return FailRequest("Không tìm thấy tài khoản nào được đăng ký bằng địa chỉ Gmail này.");
+            }
+
+            DateTime nowUtc = _utcNowProvider();
+            DateTime lastResetSentUtc;
+            if (_resetCooldownByEmail.TryGetValue(normalizedEmail, out lastResetSentUtc))
+            {
+                double elapsedSeconds = (nowUtc - lastResetSentUtc).TotalSeconds;
+                if (elapsedSeconds >= 0 && elapsedSeconds < _resendCooldownSeconds)
+                {
+                    int waitSeconds = (int)Math.Ceiling(_resendCooldownSeconds - elapsedSeconds);
+                    return FailRequest($"Vui lòng chờ {waitSeconds} giây trước khi yêu cầu gửi lại mã mới.");
+                }
+            }
+
+            string inFlightKey = "RESET:" + normalizedEmail;
+            if (!_inFlightEmails.TryAdd(inFlightKey, 1))
+            {
+                return FailRequest("Hệ thống đang gửi mã xác nhận tới Gmail này. Vui lòng chờ giây lát.");
+            }
+
+            try
+            {
+                string otpCode = GenerateNumericOtp(6);
+                EmailSendResult sendResult = await _emailSender
+                    .SendPasswordResetOtpAsync(normalizedEmail, fullName, username, otpCode, _otpExpirySeconds)
+                    .ConfigureAwait(false);
+
+                if (sendResult == null || !sendResult.Success)
+                {
+                    return FailRequest(sendResult != null && !string.IsNullOrWhiteSpace(sendResult.ErrorMessage)
+                        ? sendResult.ErrorMessage
+                        : "Không thể gửi mã xác nhận đặt lại mật khẩu qua Gmail.");
+                }
+
+                DateTime sentUtc = _utcNowProvider();
+                _resetCooldownByEmail[normalizedEmail] = sentUtc;
+                _pendingResetByEmail[normalizedEmail] = new PendingPasswordReset
+                {
+                    Username = username,
+                    Email = normalizedEmail,
+                    FullName = fullName,
+                    OtpCode = otpCode,
+                    LastSentAtUtc = sentUtc,
+                    ExpiresAtUtc = sentUtc.AddSeconds(_otpExpirySeconds),
+                    FailedAttempts = 0
+                };
+
+                string masked = MaskEmail(normalizedEmail);
+                string successMessage = sendResult.UsedDevLogFallback
+                    ? $"Server đang chạy chế độ dự phòng (AllowDevOtpInServerLog). Vui lòng xem mã OTP quên mật khẩu trên cửa sổ Log của Server cho {masked}."
+                    : $"Đã gửi mã xác nhận 6 chữ số tới {masked}. Vui lòng kiểm tra hộp thư Gmail (hoặc Spam).";
+
+                return new OtpRequestResult
+                {
+                    Success = true,
+                    Message = successMessage,
+                    MaskedEmail = masked,
+                    ExpiresInSeconds = _otpExpirySeconds,
+                    ResendCooldownSeconds = _resendCooldownSeconds,
+                    UsedDevLogFallback = sendResult.UsedDevLogFallback
+                };
+            }
+            finally
+            {
+                byte removedFlag;
+                _inFlightEmails.TryRemove(inFlightKey, out removedFlag);
+            }
+        }
+
+        public OtpVerifyResult VerifyAndResetPassword(string email, string otpCode, string newPlainPassword)
+        {
+            CleanupExpired();
+
+            string normalizedEmail = NormalizeEmail(email);
+            string cleanOtp = string.IsNullOrWhiteSpace(otpCode) ? string.Empty : otpCode.Trim();
+
+            if (!IsValidGmailAddress(normalizedEmail))
+            {
+                return FailVerify("Địa chỉ Gmail không hợp lệ.");
+            }
+
+            if (cleanOtp.Length != 6 || !IsAllDigits(cleanOtp))
+            {
+                return FailVerify("Mã xác nhận phải gồm đúng 6 chữ số.");
+            }
+
+            if (string.IsNullOrEmpty(newPlainPassword) || newPlainPassword.Length < 6 || newPlainPassword.Length > 100)
+            {
+                return FailVerify("Mật khẩu mới phải dài từ 6 đến 100 ký tự.");
+            }
+
+            PendingPasswordReset pending;
+            if (!_pendingResetByEmail.TryGetValue(normalizedEmail, out pending))
+            {
+                return FailVerify("Mã xác nhận không tồn tại hoặc đã hết hạn. Vui lòng yêu cầu gửi lại mã mới.");
+            }
+
+            lock (pending.SyncRoot)
+            {
+                PendingPasswordReset current;
+                if (!_pendingResetByEmail.TryGetValue(normalizedEmail, out current) || !ReferenceEquals(current, pending))
+                {
+                    return FailVerify("Mã xác nhận không tồn tại hoặc đã được sử dụng.");
+                }
+
+                if (_utcNowProvider() > pending.ExpiresAtUtc)
+                {
+                    PendingPasswordReset removed;
+                    _pendingResetByEmail.TryRemove(normalizedEmail, out removed);
+                    return FailVerify("Mã xác nhận đã hết hạn (quá 5 phút). Vui lòng yêu cầu gửi lại mã mới.");
+                }
+
+                if (!FixedTimeEquals(pending.OtpCode, cleanOtp))
+                {
+                    pending.FailedAttempts++;
+                    int remaining = _maxFailedAttempts - pending.FailedAttempts;
+                    if (remaining <= 0)
+                    {
+                        PendingPasswordReset removed;
+                        _pendingResetByEmail.TryRemove(normalizedEmail, out removed);
+                        _log?.Invoke($"[OTP_LOCK] Hủy phiên quên mật khẩu '{normalizedEmail}' do nhập sai OTP quá {_maxFailedAttempts} lần.");
+                        return FailVerify($"Bạn đã nhập sai mã xác nhận quá {_maxFailedAttempts} lần. Vui lòng yêu cầu gửi mã mới.");
+                    }
+
+                    return FailVerify($"Mã xác nhận không đúng. Bạn còn {remaining} lần thử.");
+                }
+
+                string newHash = BCrypt.Net.BCrypt.HashPassword(newPlainPassword);
+                string dbError;
+                if (!_bookingService.UpdatePasswordHashByEmail(normalizedEmail, newHash, out dbError))
+                {
+                    return FailVerify(dbError ?? "Không thể cập nhật mật khẩu mới vào cơ sở dữ liệu.");
+                }
+
+                PendingPasswordReset completed;
+                _pendingResetByEmail.TryRemove(normalizedEmail, out completed);
+
+                _log?.Invoke($"[RESET_PWD] Đặt lại mật khẩu thành công cho tài khoản '{pending.Username}' ({pending.Email}).");
+                return new OtpVerifyResult
+                {
+                    Success = true,
+                    Message = "Đổi mật khẩu thành công! Bạn có thể đăng nhập ngay bằng mật khẩu mới.",
+                    Username = pending.Username,
+                    Email = pending.Email
+                };
+            }
+        }
+
         private void CleanupExpired()
         {
             DateTime nowUtc = _utcNowProvider();
@@ -327,6 +531,14 @@ namespace TicketBooking.Server
                 {
                     PendingRegistration removed;
                     _pendingByEmail.TryRemove(kv.Key, out removed);
+                }
+            }
+            foreach (KeyValuePair<string, PendingPasswordReset> kv in _pendingResetByEmail)
+            {
+                if (kv.Value.ExpiresAtUtc <= nowUtc)
+                {
+                    PendingPasswordReset removed;
+                    _pendingResetByEmail.TryRemove(kv.Key, out removed);
                 }
             }
         }
