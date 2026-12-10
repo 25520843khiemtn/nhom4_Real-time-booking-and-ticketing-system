@@ -7,6 +7,7 @@ using System.Data;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -16,10 +17,62 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 {
     public partial class FrmLogin : Form
     {
+        private static readonly byte[] SessionEntropy = Encoding.UTF8.GetBytes("TicketBooking-Nhom4-DPAPI-v1");
+        private readonly LinkLabel _lnkForgotPassword;
+        private readonly CheckBox _chkRememberMe;
+
         public FrmLogin()
         {
             InitializeComponent();
             StatusBarHelper.Attach(this, tsslServer, tsslEndpoint);
+
+            // Chèn link "Quên mật khẩu?" gọn đẹp góc phải trên ô Mật khẩu (không sửa Designer)
+            lblPassword.Size = new Size(140, 24);
+            _lnkForgotPassword = new LinkLabel
+            {
+                Text = "Quên mật khẩu?",
+                Font = new Font("Segoe UI", 9.25F, FontStyle.Regular),
+                LinkColor = Color.FromArgb(96, 165, 250),
+                ActiveLinkColor = Color.FromArgb(147, 197, 253),
+                VisitedLinkColor = Color.FromArgb(96, 165, 250),
+                LinkBehavior = LinkBehavior.HoverUnderline,
+                Location = new Point(195, 148),
+                Size = new Size(150, 24),
+                TextAlign = ContentAlignment.MiddleRight,
+                TabStop = true
+            };
+            _lnkForgotPassword.LinkClicked += LnkForgotPassword_LinkClicked;
+            pnlLoginCard.Controls.Add(_lnkForgotPassword);
+            _lnkForgotPassword.BringToFront();
+
+            // Bố trí IP Load Balancer và Port nằm cùng một hàng gọn đẹp (không sửa Designer)
+            lblServerIp.Location = new Point(45, 211);
+            txtServerIP.Location = new Point(45, 233);
+            txtServerIP.Size = new Size(200, 25);
+
+            lblServerPort.Location = new Point(257, 211);
+            txtServerPort.Location = new Point(257, 233);
+            txtServerPort.Size = new Size(88, 25);
+
+            // Chèn checkbox "Ghi nhớ đăng nhập" gọn gàng bên dưới hàng IP/Port
+            _chkRememberMe = new CheckBox
+            {
+                Text = "Ghi nhớ đăng nhập (lưu mã hóa DPAPI)",
+                Font = new Font("Segoe UI", 9.25F, FontStyle.Regular),
+                ForeColor = Color.FromArgb(203, 213, 225),
+                BackColor = Color.Transparent,
+                AutoSize = false,
+                Location = new Point(45, 270),
+                Size = new Size(300, 24),
+                Cursor = Cursors.Hand
+            };
+            pnlLoginCard.Controls.Add(_chkRememberMe);
+            _chkRememberMe.BringToFront();
+
+            btnLogin.Location = new Point(45, 306);
+            lblMessage.Location = new Point(45, 356);
+            lblMessage.Size = new Size(300, 42);
+            lnkRegister.Location = new Point(45, 406);
         }
 
         private void FrmLogin_Load(object sender, EventArgs e)
@@ -27,6 +80,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             lblUsername.Text = "Tên đăng nhập hoặc Gmail";
             lblMessage.Text = "";
             LoadLastServerEndpoint();
+            LoadSavedLoginSession();
         }
 
         private static string GetLastServerFilePath()
@@ -80,6 +134,83 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             }
         }
 
+        private static string GetSavedSessionFilePath()
+        {
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "TicketBookingClient",
+                "saved_session.dat");
+        }
+
+        private void LoadSavedLoginSession()
+        {
+            try
+            {
+                string filePath = GetSavedSessionFilePath();
+                if (!File.Exists(filePath))
+                    return;
+
+                byte[] encrypted = File.ReadAllBytes(filePath);
+                byte[] plainBytes = ProtectedData.Unprotect(encrypted, SessionEntropy, DataProtectionScope.CurrentUser);
+                string json = Encoding.UTF8.GetString(plainBytes);
+                JObject obj = JObject.Parse(json);
+
+                string savedUser = obj["Username"] != null ? obj["Username"].ToString() : string.Empty;
+                string savedPass = obj["Password"] != null ? obj["Password"].ToString() : string.Empty;
+
+                if (!string.IsNullOrWhiteSpace(savedUser))
+                {
+                    txtUsername.Text = savedUser;
+                    txtPassword.Text = savedPass;
+                    _chkRememberMe.Checked = true;
+                    lblMessage.ForeColor = Color.FromArgb(134, 239, 172);
+                    lblMessage.Text = "Đã khôi phục tài khoản đã ghi nhớ (DPAPI).";
+                }
+            }
+            catch
+            {
+                ClearSavedLoginSession();
+            }
+        }
+
+        private static void SaveLoginSessionEncrypted(string username, string password)
+        {
+            try
+            {
+                string filePath = GetSavedSessionFilePath();
+                string dir = Path.GetDirectoryName(filePath);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+
+                JObject payload = new JObject
+                {
+                    ["Username"] = username ?? string.Empty,
+                    ["Password"] = password ?? string.Empty,
+                    ["SavedAt"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                };
+
+                byte[] plainBytes = Encoding.UTF8.GetBytes(payload.ToString(Newtonsoft.Json.Formatting.None));
+                byte[] encrypted = ProtectedData.Protect(plainBytes, SessionEntropy, DataProtectionScope.CurrentUser);
+                File.WriteAllBytes(filePath, encrypted);
+            }
+            catch
+            {
+            }
+        }
+
+        private static void ClearSavedLoginSession()
+        {
+            try
+            {
+                string filePath = GetSavedSessionFilePath();
+                if (File.Exists(filePath))
+                    File.Delete(filePath);
+            }
+            catch
+            {
+            }
+        }
+
         private async void btnLogin_Click(object sender, EventArgs e)
         {
             string username = txtUsername.Text.Trim();
@@ -107,6 +238,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
             try
             {
+                lblMessage.ForeColor = Color.FromArgb(252, 165, 165);
                 lblMessage.Text = "Đang kết nối " + ip + ":" + port + "...";
                 await AppSession.EnsureConnectedAsync(ip, port);
 
@@ -154,7 +286,12 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
                 AppSession.RememberLogin(username, encoded);
                 SaveLastServerEndpoint(ip, port);
+                if (_chkRememberMe != null && _chkRememberMe.Checked)
+                    SaveLoginSessionEncrypted(username, password);
+                else
+                    ClearSavedLoginSession();
 
+                lblMessage.ForeColor = Color.FromArgb(134, 239, 172);
                 lblMessage.Text = "Đăng nhập thành công!";
                 FrmMovieList next = new FrmMovieList();
 
@@ -165,8 +302,11 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
                     if (next.LoggingOut)
                     {
+                        ClearSavedLoginSession();
+                        if (_chkRememberMe != null) _chkRememberMe.Checked = false;
                         txtPassword.Clear();
-                        lblMessage.Text = "";
+                        lblMessage.ForeColor = Color.FromArgb(252, 165, 165);
+                        lblMessage.Text = "Đã đăng xuất và xóa phiên đăng nhập đã lưu.";
                         btnLogin.Enabled = true;
                         Show();
                     }
@@ -207,6 +347,25 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                     txtPassword.Clear();
                     txtPassword.Focus();
                     lblMessage.Text = "Đăng ký thành công. Hãy đăng nhập.";
+                }
+            }
+        }
+
+        private void LnkForgotPassword_LinkClicked(object sender, LinkLabelLinkClickedEventArgs e)
+        {
+            int port;
+            int.TryParse(txtServerPort.Text.Trim(), out port);
+
+            using (FrmForgotPassword forgot = new FrmForgotPassword(txtServerIP.Text.Trim(), port))
+            {
+                if (forgot.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(forgot.ResetUsername))
+                {
+                    ClearSavedLoginSession();
+                    if (_chkRememberMe != null) _chkRememberMe.Checked = false;
+                    txtUsername.Text = forgot.ResetUsername;
+                    txtPassword.Clear();
+                    txtPassword.Focus();
+                    lblMessage.Text = "Đổi mật khẩu thành công. Hãy đăng nhập bằng mật khẩu mới.";
                 }
             }
         }

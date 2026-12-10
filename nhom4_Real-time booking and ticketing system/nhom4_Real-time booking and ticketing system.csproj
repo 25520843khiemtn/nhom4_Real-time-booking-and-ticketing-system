@@ -46,6 +46,7 @@
     <Reference Include="System.Deployment" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.Security" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xml" />
   </ItemGroup>
@@ -56,6 +57,12 @@
     </Compile>
     <Compile Include="FrmAI.Designer.cs">
       <DependentUpon>FrmAI.cs</DependentUpon>
+    </Compile>
+    <Compile Include="FrmComboCheckout.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="FrmForgotPassword.cs">
+      <SubType>Form</SubType>
     </Compile>
     <Compile Include="FrmHistory.cs">
       <SubType>Form</SubType>
@@ -68,6 +75,9 @@
     </Compile>
     <Compile Include="FrmLogin.Designer.cs">
       <DependentUpon>FrmLogin.cs</DependentUpon>
+    </Compile>
+    <Compile Include="FrmMovieChat.cs">
+      <SubType>Form</SubType>
     </Compile>
     <Compile Include="FrmMovieDetail.cs">
       <SubType>Form</SubType>

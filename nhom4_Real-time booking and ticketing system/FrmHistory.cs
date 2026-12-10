@@ -26,6 +26,13 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             public string ShowtimeText { get; set; }
             public string SeatId { get; set; }
             public decimal UnitPrice { get; set; }
+            public string ComboSummary { get; set; }
+            public decimal ComboTotal { get; set; }
+            public string VoucherCode { get; set; }
+            public decimal DiscountAmount { get; set; }
+            public decimal TransactionTotal { get; set; }
+            public bool IsCheckedIn { get; set; }
+            public DateTime? CheckedInAt { get; set; }
         }
 
         public FrmHistory()
@@ -97,9 +104,10 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                     }
                 }
 
-                decimal total = 0;
+                decimal totalPaid = 0;
                 foreach (TransactionModel t in list.OrderByDescending(x => x.BuyTime))
                 {
+                    totalPaid += t.TotalPrice;
                     string title = !string.IsNullOrWhiteSpace(t.MovieTitle)
                         ? t.MovieTitle
                         : (movieName.ContainsKey(t.ShowtimeId) ? movieName[t.ShowtimeId] : "Suất #" + t.ShowtimeId);
@@ -110,10 +118,20 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                         ? t.StartTime.Value.ToString("dd/MM/yyyy HH:mm")
                         : (shows.ContainsKey(t.ShowtimeId) ? shows[t.ShowtimeId].StartTime.ToString("dd/MM/yyyy HH:mm") : "-");
 
+                    string titleDisplay = title;
+                    if (!string.IsNullOrWhiteSpace(t.ComboSummary))
+                        titleDisplay += " [+Combo]";
+                    if (t.IsCheckedIn)
+                        titleDisplay += " [✓ Đã vào rạp]";
+
                     foreach (TransactionDetailModel d in t.Details ?? new List<TransactionDetailModel>())
                     {
                         int rowIndex = dgvHistory.Rows.Add(
-                            t.BuyTime.ToString("dd/MM/yyyy HH:mm"), title, start, d.SeatId, d.UnitPrice.ToString("N0") + " đ");
+                            t.BuyTime.ToString("dd/MM/yyyy HH:mm"),
+                            titleDisplay,
+                            start,
+                            CinemaPricingCatalog.FormatSeatWithTier(d.SeatId),
+                            d.UnitPrice.ToString("N0") + " đ");
                         dgvHistory.Rows[rowIndex].Tag = new HistoryExportItem
                         {
                             TransactionId = t.TransactionId,
@@ -121,16 +139,22 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                             MovieTitle = title,
                             RoomName = room,
                             ShowtimeText = start,
-                            SeatId = d.SeatId,
-                            UnitPrice = d.UnitPrice
+                            SeatId = CinemaPricingCatalog.FormatSeatWithTier(d.SeatId),
+                            UnitPrice = d.UnitPrice,
+                            ComboSummary = t.ComboSummary,
+                            ComboTotal = t.ComboTotal,
+                            VoucherCode = t.VoucherCode,
+                            DiscountAmount = t.DiscountAmount,
+                            TransactionTotal = t.TotalPrice,
+                            IsCheckedIn = t.IsCheckedIn,
+                            CheckedInAt = t.CheckedInAt
                         };
-                        total += d.UnitPrice;
                     }
                 }
 
                 lblMessage.Text = dgvHistory.Rows.Count == 0
                     ? "Bạn chưa mua vé nào."
-                    : dgvHistory.Rows.Count + " vé, tổng cộng " + total.ToString("N0") + " đ";
+                    : dgvHistory.Rows.Count + " vé (" + list.Count + " hóa đơn), tổng đã thanh toán " + totalPaid.ToString("N0") + " đ";
             }
             catch (Exception ex)
             {
@@ -189,6 +213,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                     sb.AppendLine("----------------------------------------");
 
                     decimal total = 0;
+                    HashSet<int> countedTxIds = new HashSet<int>();
                     foreach (HistoryExportItem item in items)
                     {
                         sb.AppendLine("Mã GD    : " + (item.TransactionId > 0 ? "#" + item.TransactionId : "N/A"));
@@ -197,9 +222,24 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                         sb.AppendLine("Suất     : " + item.ShowtimeText);
                         sb.AppendLine("Ghế      : " + item.SeatId);
                         sb.AppendLine("Giá vé   : " + item.UnitPrice.ToString("N0") + " VNĐ");
+
+                        bool firstRowOfTx = item.TransactionId <= 0 || countedTxIds.Add(item.TransactionId);
+                        if (firstRowOfTx)
+                        {
+                            if (!string.IsNullOrWhiteSpace(item.ComboSummary))
+                                sb.AppendLine("Bắp nước : " + item.ComboSummary + " (+" + item.ComboTotal.ToString("N0") + " VNĐ)");
+                            if (!string.IsNullOrWhiteSpace(item.VoucherCode) && item.DiscountAmount > 0)
+                                sb.AppendLine("Voucher  : " + item.VoucherCode + " (-" + item.DiscountAmount.ToString("N0") + " VNĐ)");
+                            total += item.TransactionTotal > 0 ? item.TransactionTotal : item.UnitPrice;
+                        }
+                        else if (item.TransactionTotal <= 0)
+                        {
+                            total += item.UnitPrice;
+                        }
+
+                        sb.AppendLine("Check-in : " + (item.IsCheckedIn ? ("Đã vào rạp lúc " + (item.CheckedInAt.HasValue ? item.CheckedInAt.Value.ToString("HH:mm dd/MM/yyyy") : "")) : "Chưa soát vé"));
                         sb.AppendLine("Ngày mua : " + item.BuyTime.ToString("dd/MM/yyyy HH:mm"));
                         sb.AppendLine("----------------------------------------");
-                        total += item.UnitPrice;
                     }
 
                     sb.AppendLine("TỔNG CỘNG   : " + total.ToString("N0") + " VNĐ");

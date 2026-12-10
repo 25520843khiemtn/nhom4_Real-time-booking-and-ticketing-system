@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
 using System.Text;
 
 namespace TicketBooking.Shared
@@ -531,6 +533,156 @@ namespace TicketBooking.Shared
         {
             return (m[y, x] && !m[y + 1, x] && m[y + 2, x] && m[y + 3, x] && m[y + 4, x] && !m[y + 5, x] && m[y + 6, x] && !m[y + 7, x] && !m[y + 8, x] && !m[y + 9, x] && !m[y + 10, x])
                 || (!m[y, x] && !m[y + 1, x] && !m[y + 2, x] && !m[y + 3, x] && m[y + 4, x] && !m[y + 5, x] && m[y + 6, x] && m[y + 7, x] && m[y + 8, x] && !m[y + 9, x] && m[y + 10, x]);
+        }
+
+        /// <summary>
+        /// Xuất mã QR trực tiếp thành mảng byte ảnh PNG chuẩn (Grayscale 8-bit, không phụ thuộc System.Drawing/GDI+).
+        /// Dùng để đính kèm hình QR sắc nét vào email Vé Điện Tử.
+        /// </summary>
+        public static byte[] EncodeToPngBytes(string text, int pixelsPerModule = 6, int quietZoneModules = 4)
+        {
+            bool[,] modules = Encode(text);
+            int scale = Math.Max(2, pixelsPerModule);
+            int quiet = Math.Max(2, quietZoneModules);
+            int moduleCount = modules.GetLength(0);
+            int totalModules = moduleCount + quiet * 2;
+            int imageSize = totalModules * scale;
+
+            // Mỗi hàng PNG gồm 1 byte filter (0 = None) + imageSize byte pixel (0 = đen, 255 = trắng)
+            int stride = 1 + imageSize;
+            byte[] rawImage = new byte[stride * imageSize];
+
+            for (int y = 0; y < imageSize; y++)
+            {
+                int rowOffset = y * stride;
+                rawImage[rowOffset] = 0; // Filter None
+                int my = (y / scale) - quiet;
+                bool inY = my >= 0 && my < moduleCount;
+
+                for (int x = 0; x < imageSize; x++)
+                {
+                    int mx = (x / scale) - quiet;
+                    bool isDark = inY && mx >= 0 && mx < moduleCount && modules[my, mx];
+                    rawImage[rowOffset + 1 + x] = isDark ? (byte)0 : (byte)255;
+                }
+            }
+
+            byte[] zlibData = CompressZlib(rawImage);
+
+            using (MemoryStream png = new MemoryStream())
+            {
+                // PNG Signature
+                png.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, 0, 8);
+
+                // IHDR chunk (13 bytes): Width, Height, BitDepth=8, ColorType=0 (Grayscale), Compression=0, Filter=0, Interlace=0
+                byte[] ihdr = new byte[13];
+                WriteBigEndianInt32(ihdr, 0, imageSize);
+                WriteBigEndianInt32(ihdr, 4, imageSize);
+                ihdr[8] = 8;
+                ihdr[9] = 0;
+                ihdr[10] = 0;
+                ihdr[11] = 0;
+                ihdr[12] = 0;
+                WritePngChunk(png, "IHDR", ihdr);
+
+                // IDAT chunk
+                WritePngChunk(png, "IDAT", zlibData);
+
+                // IEND chunk
+                WritePngChunk(png, "IEND", new byte[0]);
+
+                return png.ToArray();
+            }
+        }
+
+        private static byte[] CompressZlib(byte[] rawData)
+        {
+            using (MemoryStream ms = new MemoryStream())
+            {
+                // Header Zlib (CM=8 Deflate, CINFO=7 32KB window, FCHECK hợp lệ -> 0x78 0x9C)
+                ms.WriteByte(0x78);
+                ms.WriteByte(0x9C);
+
+                using (DeflateStream ds = new DeflateStream(ms, CompressionLevel.Optimal, leaveOpen: true))
+                {
+                    ds.Write(rawData, 0, rawData.Length);
+                }
+
+                uint adler = ComputeAdler32(rawData);
+                byte[] adlerBytes = new byte[4];
+                WriteBigEndianUInt32(adlerBytes, 0, adler);
+                ms.Write(adlerBytes, 0, 4);
+
+                return ms.ToArray();
+            }
+        }
+
+        private static uint ComputeAdler32(byte[] data)
+        {
+            const uint modAdler = 65521;
+            uint a = 1;
+            uint b = 0;
+            for (int i = 0; i < data.Length; i++)
+            {
+                a = (a + data[i]) % modAdler;
+                b = (b + a) % modAdler;
+            }
+            return (b << 16) | a;
+        }
+
+        private static void WritePngChunk(Stream output, string chunkType, byte[] data)
+        {
+            byte[] lenBytes = new byte[4];
+            WriteBigEndianInt32(lenBytes, 0, data.Length);
+            output.Write(lenBytes, 0, 4);
+
+            byte[] typeBytes = Encoding.ASCII.GetBytes(chunkType);
+            output.Write(typeBytes, 0, 4);
+
+            if (data.Length > 0)
+                output.Write(data, 0, data.Length);
+
+            uint crc = ComputeCrc32(typeBytes, data);
+            byte[] crcBytes = new byte[4];
+            WriteBigEndianUInt32(crcBytes, 0, crc);
+            output.Write(crcBytes, 0, 4);
+        }
+
+        private static uint ComputeCrc32(byte[] typeBytes, byte[] data)
+        {
+            uint crc = 0xFFFFFFFFu;
+            crc = UpdateCrc32(crc, typeBytes);
+            crc = UpdateCrc32(crc, data);
+            return crc ^ 0xFFFFFFFFu;
+        }
+
+        private static uint UpdateCrc32(uint crc, byte[] buffer)
+        {
+            for (int i = 0; i < buffer.Length; i++)
+            {
+                crc ^= buffer[i];
+                for (int bit = 0; bit < 8; bit++)
+                {
+                    if ((crc & 1u) != 0)
+                        crc = (crc >> 1) ^ 0xEDB88320u;
+                    else
+                        crc >>= 1;
+                }
+            }
+            return crc;
+        }
+
+        private static void WriteBigEndianInt32(byte[] buffer, int offset, int value)
+        {
+            WriteBigEndianUInt32(buffer, offset, (uint)value);
+        }
+
+        private static void WriteBigEndianUInt32(byte[] buffer, int offset, uint value)
+        {
+            buffer[offset] = (byte)((value >> 24) & 0xFF);
+            buffer[offset + 1] = (byte)((value >> 16) & 0xFF);
+            buffer[offset + 2] = (byte)((value >> 8) & 0xFF);
+            buffer[offset + 3] = (byte)(value & 0xFF);
         }
     }
 }

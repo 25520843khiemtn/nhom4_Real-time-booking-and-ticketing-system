@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -7,6 +8,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
@@ -15,6 +17,38 @@ using TicketBooking.Shared;
 
 namespace TicketBooking.Server
 {
+    public sealed class PacketTraceEntry
+    {
+        public DateTime Timestamp { get; set; }
+        public string Direction { get; set; }
+        public string MessageType { get; set; }
+        public string EndPoint { get; set; }
+        public string UserId { get; set; }
+        public int ByteLength { get; set; }
+        public string PreviewJson { get; set; }
+    }
+
+    public sealed class ClusterSnapshotModel
+    {
+        public string ServerId { get; set; }
+        public int ListenPort { get; set; }
+        public int PaymentHttpPort { get; set; }
+        public bool IsRunning { get; set; }
+        public bool IsSqlMode { get; set; }
+        public long TotalPacketsIn { get; set; }
+        public long TotalPacketsOut { get; set; }
+        public List<ActiveClientSnapshot> Clients { get; set; }
+        public List<PeerNode> Peers { get; set; }
+        public List<PacketTraceEntry> RecentPackets { get; set; }
+
+        public ClusterSnapshotModel()
+        {
+            Clients = new List<ActiveClientSnapshot>();
+            Peers = new List<PeerNode>();
+            RecentPackets = new List<PacketTraceEntry>();
+        }
+    }
+
     public class TcpServer
     {
         private TcpListener _listener;
@@ -26,12 +60,36 @@ namespace TicketBooking.Server
         private PeerSyncManager _peerSyncManager;
         private PaymentQrManager _paymentQrManager;
         private PaymentHttpServer _paymentHttpServer;
+        private IEmailSender _emailSender;
         private RegistrationOtpManager _registrationOtpManager;
+        private MovieChatHub _movieChatHub;
         private string _serverId = "Server-1";
+        private int _listenPort;
+        private bool _isSqlMode;
+        private bool _isRunning;
+        private readonly object _lobbyBoardCacheLock = new object();
+        private DateTime _lobbyBoardCacheUtc = DateTime.MinValue;
+        private List<LobbyShowtimeItemModel> _lobbyBoardCache = new List<LobbyShowtimeItemModel>();
+
+        public string StaffCheckInPin
+        {
+            get { return _paymentHttpServer != null ? _paymentHttpServer.StaffCheckInPin : null; }
+        }
+
+        private long _totalPacketsIn;
+        private long _totalPacketsOut;
+        private readonly Queue<PacketTraceEntry> _packetTraces = new Queue<PacketTraceEntry>();
+        private readonly object _traceLock = new object();
         private readonly object _fileLock = new object();
         private bool _logFileErrorReported;
 
         private const string DefaultPeerAuthToken = "TicketBooking-Cluster-Sync-2026";
+        private const int MaxPacketTraces = 100;
+
+        public string ServerId { get { return _serverId; } }
+        public int ListenPort { get { return _listenPort; } }
+        public bool IsRunning { get { return _isRunning; } }
+        public bool IsSqlMode { get { return _isSqlMode; } }
 
         public int PaymentHttpPort
         {
@@ -41,6 +99,11 @@ namespace TicketBooking.Server
         public string PaymentBaseUrl
         {
             get { return _paymentHttpServer != null ? _paymentHttpServer.PublicBaseUrl : null; }
+        }
+
+        public BookingService BookingService
+        {
+            get { return _bookingService; }
         }
 
         public event Action<string> OnLog;
@@ -68,24 +131,32 @@ namespace TicketBooking.Server
             // Nếu có chuỗi kết nối SQL Server -> dùng SqlBookingRepository (hỗ trợ Multi-Server khóa mức dòng)
             // Nếu để trống -> chạy tạm trên RAM để test nhanh
             IBookingRepository repository;
+            SqlBookingRepository activeSqlRepo = null;
+            bool autoRefreshEnabled = true;
+            int rollingShowtimeDays = 7;
+
             if (!string.IsNullOrWhiteSpace(sqlConnectionString))
             {
                 SqlBookingRepository sqlRepo = new SqlBookingRepository(sqlConnectionString.Trim());
                 repository = sqlRepo;
+                activeSqlRepo = sqlRepo;
 
                 string autoRefreshSetting = ReadServerSetting("AutoRefreshStaleShowtimes", "true");
-                bool autoRefreshEnabled;
                 if (!bool.TryParse(autoRefreshSetting, out autoRefreshEnabled))
                     autoRefreshEnabled = true;
+
+                string rollingDaysSetting = ReadServerSetting("RollingShowtimeDays", "7");
+                if (!int.TryParse(rollingDaysSetting, out rollingShowtimeDays) || rollingShowtimeDays <= 0)
+                    rollingShowtimeDays = 7;
 
                 if (autoRefreshEnabled)
                 {
                     try
                     {
-                        int refreshedCount = sqlRepo.RefreshStaleShowtimesToToday();
-                        if (refreshedCount > 0)
+                        int insertedCount = sqlRepo.EnsureDailyShowtimesSchedule(rollingShowtimeDays);
+                        if (insertedCount > 0)
                         {
-                            WriteLog($"[SHOWTIME_AUTO_REFRESH] Phát hiện toàn bộ suất chiếu đã qua ngày cũ -> đã tự động cập nhật {refreshedCount} suất chiếu sang lịch hôm nay/ngày mai/ngày kia.");
+                            WriteLog($"[SHOWTIME_AUTO_REFRESH] Đã tự động bổ sung {insertedCount} suất chiếu chuẩn ({rollingShowtimeDays} ngày tới) cho toàn bộ danh sách phim.");
                         }
                     }
                     catch (Exception ex)
@@ -123,16 +194,25 @@ namespace TicketBooking.Server
             _bookingService = new BookingService(repository, WriteLog);
             _bookingService.OnLocalSeatChanged += HandleLocalSeatChanged;
             _bookingService.OnRemoteSeatSynced += BroadcastSeatUpdateToClients;
+            _bookingService.OnTicketPurchased += HandleTicketPurchasedSendEmail;
 
             _paymentQrManager = new PaymentQrManager(_bookingService, WriteLog);
             _paymentQrManager.OnPaymentResolved += SendPaymentUpdateToClient;
 
             int resolvedPaymentHttpPort = ResolvePaymentHttpPort(port);
             string configuredPaymentBaseUrl = ReadServerSetting("PaymentPublicBaseUrl", string.Empty);
-            _paymentHttpServer = new PaymentHttpServer(_paymentQrManager, WriteLog);
+            string staffCheckInPin = ReadServerSetting("StaffCheckInPin", "STAFF2026");
+            _paymentHttpServer = new PaymentHttpServer(
+                _paymentQrManager,
+                WriteLog,
+                (rawCode, staffName) => _bookingService != null ? _bookingService.CheckInTicket(rawCode, staffName) : null,
+                () => GetLobbyShowtimeBoard(),
+                staffCheckInPin);
             _paymentHttpServer.Start(resolvedPaymentHttpPort, configuredPaymentBaseUrl);
 
-            _registrationOtpManager = new RegistrationOtpManager(_bookingService, new EmailOtpService(WriteLog), WriteLog);
+            _emailSender = new EmailOtpService(WriteLog);
+            _registrationOtpManager = new RegistrationOtpManager(_bookingService, _emailSender, WriteLog);
+            _movieChatHub = new MovieChatHub();
 
             _requestHandler = new RequestHandler(
                 _bookingService,
@@ -141,7 +221,12 @@ namespace TicketBooking.Server
                 resolvedPeerToken,
                 paymentQrManager: _paymentQrManager,
                 paymentBaseUrlProvider: () => _paymentHttpServer != null ? _paymentHttpServer.PublicBaseUrl : null,
-                registrationOtpManager: _registrationOtpManager);
+                registrationOtpManager: _registrationOtpManager,
+                movieChatHub: _movieChatHub,
+                onViewShowtimeChanged: HandleViewShowtimeChanged,
+                onMovieChatPosted: HandleMovieChatPosted,
+                onRemoteAnnouncementReceived: HandleRemoteAnnouncementReceived,
+                onPasswordResetDisconnectUser: HandlePasswordResetDisconnectUser);
 
             IPAddress ip = string.IsNullOrWhiteSpace(ipAddress) || ipAddress == "0.0.0.0"
                 ? IPAddress.Any
@@ -150,6 +235,9 @@ namespace TicketBooking.Server
             _cts = new CancellationTokenSource();
             _listener = new TcpListener(ip, port);
             _listener.Start();
+            _listenPort = port;
+            _isSqlMode = !string.IsNullOrWhiteSpace(sqlConnectionString);
+            _isRunning = true;
 
             string dbMode = !string.IsNullOrWhiteSpace(sqlConnectionString) ? "SQL Server (Shared DB)" : "In-Memory RAM";
             WriteLog($"Node khởi động thành công tại {ip}:{port} | DB: {dbMode} | TLS Thumbprint: {_serverCertificate.Thumbprint} | Peers: {(peers.Length > 0 ? string.Join(", ", peers) : "None")}");
@@ -157,10 +245,39 @@ namespace TicketBooking.Server
             Task.Run(() => AcceptLoopAsync(_cts.Token));
             Task.Run(() => _bookingService.StartTimeoutWatcherAsync(_cts.Token));
             Task.Run(() => _peerSyncManager.StartHeartbeatLoopAsync(_cts.Token));
+            if (activeSqlRepo != null && autoRefreshEnabled)
+            {
+                Task.Run(() => StartDailyScheduleWatcherAsync(activeSqlRepo, rollingShowtimeDays, _cts.Token));
+            }
+        }
+
+        private async Task StartDailyScheduleWatcherAsync(SqlBookingRepository sqlRepo, int rollingDays, CancellationToken token)
+        {
+            DateTime lastCheckedDate = DateTime.Today;
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    await Task.Delay(TimeSpan.FromMinutes(1), token);
+                    DateTime currentDate = DateTime.Today;
+                    if (currentDate > lastCheckedDate)
+                    {
+                        int insertedCount = sqlRepo.EnsureDailyShowtimesSchedule(rollingDays);
+                        lastCheckedDate = currentDate;
+                        WriteLog($"[SHOWTIME_AUTO_REFRESH] Qua ngày mới ({currentDate:dd/MM/yyyy}) -> tự động bổ sung {insertedCount} suất chiếu cho {rollingDays} ngày tới.");
+                    }
+                }
+                catch (TaskCanceledException) { break; }
+                catch (Exception ex)
+                {
+                    WriteLog($"[SHOWTIME_AUTO_REFRESH] Lỗi kiểm tra lịch chiếu qua ngày mới: {ex.Message}");
+                }
+            }
         }
 
         public void Stop()
         {
+            _isRunning = false;
             if (_cts != null) _cts.Cancel();
             if (_paymentHttpServer != null) _paymentHttpServer.Stop();
             if (_listener != null) _listener.Stop();
@@ -184,47 +301,69 @@ namespace TicketBooking.Server
             }
         }
 
+        private void HandlePasswordResetDisconnectUser(string username)
+        {
+            if (string.IsNullOrWhiteSpace(username) || _connectionManager == null)
+                return;
+
+            int disconnected = _connectionManager.DisconnectUserSessions(username);
+            if (disconnected > 0)
+            {
+                WriteLog($"[SECURITY] Đã thu hồi {disconnected} phiên TCP cũ của tài khoản '{username}' sau khi đặt lại mật khẩu.");
+                OnClientCountChanged?.Invoke(_connectionManager.ActiveCount);
+            }
+        }
+
         private async Task HandleClientAsync(TcpClient tcpClient, CancellationToken token)
         {
             ClientSession session = null;
-            string remoteEndPoint = tcpClient.Client.RemoteEndPoint?.ToString() ?? "Unknown";
+            string remoteEndPoint = "Unknown";
+            try { remoteEndPoint = tcpClient.Client.RemoteEndPoint?.ToString() ?? "Unknown"; } catch { }
 
             try
             {
                 SslStream sslStream = new SslStream(tcpClient.GetStream(), false);
-                await sslStream.AuthenticateAsServerAsync(
+                Task authTask = sslStream.AuthenticateAsServerAsync(
                     _serverCertificate,
                     clientCertificateRequired: false,
                     enabledSslProtocols: SslProtocols.Tls12,
                     checkCertificateRevocation: false
                 );
+                Task authTimeout = Task.Delay(TimeSpan.FromSeconds(10), token);
+                Task finishedAuth = await Task.WhenAny(authTask, authTimeout).ConfigureAwait(false);
+                if (finishedAuth != authTask)
+                {
+                    _ = authTask.ContinueWith(t => { var _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                    throw new TimeoutException("Hết thời gian bắt tay TLS (10 giây).");
+                }
+                await authTask.ConfigureAwait(false);
 
                 session = _connectionManager.AddClient(tcpClient, sslStream);
                 OnClientCountChanged?.Invoke(_connectionManager.ActiveCount);
                 bool connectionLogged = false;
 
-                using (StreamReader reader = new StreamReader(sslStream, new UTF8Encoding(false), false, 1024, leaveOpen: true))
+                BoundedLineReader reader = new BoundedLineReader(sslStream, maxLineBytes: 65536);
+                while (!token.IsCancellationRequested && tcpClient.Connected)
                 {
-                    while (!token.IsCancellationRequested && tcpClient.Connected)
+                    string line = await reader.ReadLineAsync(token).ConfigureAwait(false);
+                    if (line == null) break;
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+
+                    bool wasClient = !session.IsPeer && !session.IsProbe;
+                    RecordPacketTrace("IN", line, session.EndPoint, session.UserId);
+                    string responseJson = await _requestHandler.HandleRawMessageAsync(line, session);
+                    _connectionManager.SendToClient(session, responseJson);
+                    RecordPacketTrace("OUT", responseJson, session.EndPoint, session.UserId);
+
+                    if (!connectionLogged && !session.IsPeer && !session.IsProbe)
                     {
-                        string line = await reader.ReadLineAsync();
-                        if (line == null) break;
-                        if (string.IsNullOrWhiteSpace(line)) continue;
+                        WriteLog($"Kết nối TLS mới: {session.EndPoint} (ID: {session.ConnectionId})");
+                        connectionLogged = true;
+                    }
 
-                        bool wasClient = !session.IsPeer && !session.IsProbe;
-                        string responseJson = await _requestHandler.HandleRawMessageAsync(line, session);
-                        _connectionManager.SendToClient(session, responseJson);
-
-                        if (!connectionLogged && !session.IsPeer && !session.IsProbe)
-                        {
-                            WriteLog($"Kết nối TLS mới: {session.EndPoint} (ID: {session.ConnectionId})");
-                            connectionLogged = true;
-                        }
-
-                        if (wasClient && (session.IsPeer || session.IsProbe))
-                        {
-                            OnClientCountChanged?.Invoke(_connectionManager.ActiveCount);
-                        }
+                    if (wasClient && (session.IsPeer || session.IsProbe))
+                    {
+                        OnClientCountChanged?.Invoke(_connectionManager.ActiveCount);
                     }
                 }
             }
@@ -258,12 +397,21 @@ namespace TicketBooking.Server
                     bool isServerShuttingDown = token.IsCancellationRequested;
                     string disconnectedUserId = session.UserId;
                     string disconnectedConnectionId = session.ConnectionId;
+                    int previousViewingShowtime = session.ViewingShowtimeId;
 
                     _connectionManager.RemoveClient(disconnectedConnectionId);
 
-                    // Chỉ giải phóng ghế nếu Server KHÔNG đang tắt (failover) và User không còn phiên nào khác hoạt động
+                    if (!isServerShuttingDown && previousViewingShowtime > 0)
+                    {
+                        BroadcastWatchersCount(previousViewingShowtime);
+                    }
+
+                    // Chỉ giải phóng ghế nếu Server KHÔNG đang tắt (failover), User không còn phiên nào khác hoạt động,
+                    // và KHÔNG đang có phiên thanh toán QR chờ quét từ điện thoại (tránh Wi-Fi PC chập chờn làm hủy ghế đang thanh toán).
+                    bool hasActiveQr = _paymentQrManager != null && _paymentQrManager.HasActivePendingSession(disconnectedUserId);
                     if (!isServerShuttingDown
                         && !string.IsNullOrWhiteSpace(disconnectedUserId)
+                        && !hasActiveQr
                         && !_connectionManager.HasActiveUserSession(disconnectedUserId))
                     {
                         _bookingService.ReleaseSeatsByUser(disconnectedUserId);
@@ -280,7 +428,14 @@ namespace TicketBooking.Server
 
         private void HandleLocalSeatChanged(SeatUpdatedPayload payload)
         {
-            BroadcastSeatUpdateToClients(payload);
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    BroadcastSeatUpdateToClients(payload);
+                }
+                catch { }
+            });
             _ = Task.Run(async () =>
             {
                 try
@@ -294,6 +449,326 @@ namespace TicketBooking.Server
             });
         }
 
+        internal static TicketEmailModel BuildTicketEmailModel(BookingService bookingService, string userId, TransactionModel transaction)
+        {
+            if (bookingService == null || transaction == null || string.IsNullOrWhiteSpace(userId))
+                return null;
+
+            string username;
+            string fullName;
+            string email;
+            if (!bookingService.TryGetUserContactById(userId, out username, out fullName, out email) ||
+                string.IsNullOrWhiteSpace(email))
+            {
+                return null;
+            }
+
+            List<string> seatIds = transaction.Details != null
+                ? transaction.Details.Select(d => d.SeatId).Where(s => !string.IsNullOrWhiteSpace(s)).ToList()
+                : new List<string>();
+
+            DateTime startTime = transaction.StartTime ?? DateTime.Now;
+            string qrPayload = string.Format(
+                "TICKET|GD#{0}|SHOW#{1}|SEATS:{2}|USER:{3}|TIME:{4:yyyy-MM-dd HH:mm}",
+                transaction.TransactionId,
+                transaction.ShowtimeId,
+                string.Join(",", seatIds),
+                username,
+                startTime);
+
+            byte[] qrPngBytes = QrCodeEncoder.EncodeToPngBytes(qrPayload, pixelsPerModule: 6, quietZoneModules: 4);
+
+            return new TicketEmailModel
+            {
+                ToEmail = email.Trim(),
+                CustomerName = string.IsNullOrWhiteSpace(fullName) ? username : fullName,
+                Username = username,
+                TransactionId = transaction.TransactionId,
+                MovieTitle = transaction.MovieTitle,
+                RoomName = transaction.RoomName,
+                StartTime = startTime,
+                BuyTime = transaction.BuyTime == default(DateTime) ? DateTime.Now : transaction.BuyTime,
+                SeatIds = seatIds,
+                ComboSummary = transaction.ComboSummary,
+                ComboTotal = transaction.ComboTotal,
+                VoucherCode = transaction.VoucherCode,
+                DiscountAmount = transaction.DiscountAmount,
+                TotalPrice = transaction.TotalPrice,
+                QrPayload = qrPayload,
+                QrPngBytes = qrPngBytes
+            };
+        }
+
+        private void HandleTicketPurchasedSendEmail(string userId, TransactionModel transaction)
+        {
+            if (_emailSender == null || _bookingService == null || transaction == null)
+                return;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    TicketEmailModel ticketModel = BuildTicketEmailModel(_bookingService, userId, transaction);
+                    if (ticketModel == null)
+                        return;
+
+                    await _emailSender.SendElectronicTicketAsync(ticketModel).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    WriteLog($"[TICKET_MAIL] Lỗi nền khi tạo/gửi vé điện tử Mã GD #{transaction.TransactionId}: {ex.Message}");
+                }
+            });
+        }
+
+        private void HandleViewShowtimeChanged(ClientSession session, int newShowtimeId)
+        {
+            if (_connectionManager == null || session == null) return;
+            int prevShowtimeId;
+            _connectionManager.SetViewingShowtime(session, newShowtimeId, out prevShowtimeId);
+            if (prevShowtimeId > 0 && prevShowtimeId != newShowtimeId)
+            {
+                BroadcastWatchersCount(prevShowtimeId);
+            }
+            if (newShowtimeId > 0)
+            {
+                BroadcastWatchersCount(newShowtimeId);
+            }
+        }
+
+        private void BroadcastWatchersCount(int showtimeId)
+        {
+            if (_connectionManager == null || showtimeId <= 0) return;
+            int count = _connectionManager.GetShowtimeViewerCount(showtimeId);
+            ProtocolMessage push = ProtocolMessage.CreateResponse(
+                MessageTypes.WATCHERS_UPDATED,
+                Guid.NewGuid().ToString(),
+                ResponseStatus.SUCCESS,
+                new ShowtimeWatchersPayload { ShowtimeId = showtimeId, ViewerCount = count },
+                null,
+                _serverId);
+            string json = JsonConvert.SerializeObject(push);
+            _connectionManager.BroadcastToShowtimeViewers(showtimeId, json);
+            RecordPacketTrace("PUSH", json, "Showtime#" + showtimeId, null);
+        }
+
+        private void HandleMovieChatPosted(MovieChatMessageModel chatMsg, bool syncToPeers)
+        {
+            if (chatMsg == null || _connectionManager == null) return;
+
+            ProtocolMessage push = ProtocolMessage.CreateResponse(
+                MessageTypes.MOVIE_CHAT_MESSAGE,
+                Guid.NewGuid().ToString(),
+                ResponseStatus.SUCCESS,
+                chatMsg,
+                null,
+                _serverId);
+            string json = JsonConvert.SerializeObject(push);
+            _connectionManager.BroadcastToMovieChat(chatMsg.MovieId, json);
+            RecordPacketTrace(syncToPeers ? "PUSH" : "SYNC", json, "MovieChat#" + chatMsg.MovieId, chatMsg.Username);
+
+            if (syncToPeers && _peerSyncManager != null)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { await _peerSyncManager.SyncChatToPeersAsync(chatMsg); }
+                    catch { }
+                });
+            }
+        }
+
+        private void HandleRemoteAnnouncementReceived(AnnouncementPayload announcement)
+        {
+            if (announcement == null || _connectionManager == null) return;
+            PushAnnouncementToLocalClients(announcement);
+            WriteLog($"[ANNOUNCE][SYNC] Nhận thông báo đẩy từ cụm ({announcement.Sender}): {announcement.Title} - {announcement.Message}");
+        }
+
+        public int BroadcastAnnouncement(string title, string message, string severity = "INFO")
+        {
+            if (string.IsNullOrWhiteSpace(message)) return 0;
+
+            AnnouncementPayload payload = new AnnouncementPayload
+            {
+                Title = string.IsNullOrWhiteSpace(title) ? "Thông báo từ Rạp Chiếu Phim" : title.Trim(),
+                Message = message.Trim(),
+                Severity = string.IsNullOrWhiteSpace(severity) ? "INFO" : severity.Trim().ToUpperInvariant(),
+                Sender = _serverId,
+                SentAt = DateTime.Now
+            };
+
+            int delivered = PushAnnouncementToLocalClients(payload);
+            WriteLog($"[ANNOUNCE] Đã phát thông báo '{payload.Title}' tới {delivered} Client đang kết nối.");
+
+            if (_peerSyncManager != null)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { await _peerSyncManager.SyncAnnouncementToPeersAsync(payload); }
+                    catch { }
+                });
+            }
+
+            return delivered;
+        }
+
+        private int PushAnnouncementToLocalClients(AnnouncementPayload payload)
+        {
+            if (_connectionManager == null) return 0;
+            int active = _connectionManager.ActiveCount;
+            ProtocolMessage push = ProtocolMessage.CreateResponse(
+                MessageTypes.SYSTEM_ANNOUNCEMENT,
+                Guid.NewGuid().ToString(),
+                ResponseStatus.SUCCESS,
+                payload,
+                null,
+                _serverId);
+            string json = JsonConvert.SerializeObject(push);
+            _connectionManager.BroadcastToClientsOnly(json);
+            RecordPacketTrace("PUSH", json, "ALL_CLIENTS", null);
+            return active;
+        }
+
+        public List<LobbyShowtimeItemModel> GetLobbyShowtimeBoard()
+        {
+            if (_bookingService == null) return new List<LobbyShowtimeItemModel>();
+
+            lock (_lobbyBoardCacheLock)
+            {
+                if ((DateTime.UtcNow - _lobbyBoardCacheUtc).TotalSeconds < 2.0 && _lobbyBoardCache != null)
+                {
+                    return new List<LobbyShowtimeItemModel>(_lobbyBoardCache);
+                }
+            }
+
+            List<LobbyShowtimeItemModel> result = new List<LobbyShowtimeItemModel>();
+            try
+            {
+                List<MovieModel> movies = _bookingService.GetMovies() ?? new List<MovieModel>();
+                DateTime now = DateTime.Now;
+
+                foreach (MovieModel m in movies)
+                {
+                    if (m == null || CinemaPricingCatalog.IsComingSoonMovie(m)) continue;
+
+                    List<ShowtimeModel> shows = _bookingService.GetShowtimes(m.MovieId) ?? new List<ShowtimeModel>();
+                    foreach (ShowtimeModel st in shows)
+                    {
+                        if (st.StartTime <= now) continue;
+
+                        List<SeatModel> seats = _bookingService.GetSeats(st.ShowtimeId) ?? new List<SeatModel>();
+                        int total = seats.Count;
+                        int avail = seats.Count(s => s.Status == SeatStatus.Available);
+                        int held = seats.Count(s => s.Status == SeatStatus.Held);
+                        int sold = seats.Count(s => s.Status == SeatStatus.Sold);
+
+                        result.Add(new LobbyShowtimeItemModel
+                        {
+                            ShowtimeId = st.ShowtimeId,
+                            MovieId = m.MovieId,
+                            MovieTitle = m.Title,
+                            Genre = m.Genre,
+                            AgeRating = string.IsNullOrWhiteSpace(m.AgeRating) ? "P" : m.AgeRating,
+                            DurationMinutes = m.DurationMinutes,
+                            RoomName = st.RoomName,
+                            StartTime = st.StartTime,
+                            TicketPrice = st.TicketPrice,
+                            TotalSeats = total,
+                            AvailableSeats = avail,
+                            HeldSeats = held,
+                            SoldSeats = sold
+                        });
+                    }
+                }
+
+                List<LobbyShowtimeItemModel> ordered = result.OrderBy(x => x.StartTime).ThenBy(x => x.MovieTitle).Take(24).ToList();
+                lock (_lobbyBoardCacheLock)
+                {
+                    _lobbyBoardCache = ordered;
+                    _lobbyBoardCacheUtc = DateTime.UtcNow;
+                }
+                return new List<LobbyShowtimeItemModel>(ordered);
+            }
+            catch
+            {
+                return result;
+            }
+        }
+
+        public ClusterSnapshotModel GetClusterSnapshot()
+        {
+            ClusterSnapshotModel snap = new ClusterSnapshotModel
+            {
+                ServerId = _serverId,
+                ListenPort = _listenPort,
+                PaymentHttpPort = PaymentHttpPort,
+                IsRunning = _isRunning,
+                IsSqlMode = _isSqlMode,
+                TotalPacketsIn = Interlocked.Read(ref _totalPacketsIn),
+                TotalPacketsOut = Interlocked.Read(ref _totalPacketsOut)
+            };
+
+            if (_connectionManager != null)
+                snap.Clients = _connectionManager.GetActiveClientSnapshots();
+
+            if (_peerSyncManager != null)
+                snap.Peers = _peerSyncManager.GetPeerSnapshots();
+
+            lock (_traceLock)
+            {
+                snap.RecentPackets = _packetTraces.Reverse().ToList();
+            }
+
+            return snap;
+        }
+
+        internal static string MaskSensitiveJson(string rawJson)
+        {
+            if (string.IsNullOrWhiteSpace(rawJson)) return string.Empty;
+            string masked = Regex.Replace(
+                rawJson,
+                "(\"(?:Password|NewPassword|OtpCode|PeerToken)\"\\s*:\\s*\")((?:\\\\.|[^\"\\\\])*)(\")",
+                "$1***$3",
+                RegexOptions.IgnoreCase);
+            return masked.Length > 360 ? masked.Substring(0, 360) + "…" : masked;
+        }
+
+        private static string ExtractMessageType(string rawJson)
+        {
+            if (string.IsNullOrWhiteSpace(rawJson)) return "UNKNOWN";
+            Match m = Regex.Match(rawJson, "\"MessageType\"\\s*:\\s*\"([^\"]+)\"");
+            return m.Success ? m.Groups[1].Value : "RAW";
+        }
+
+        private void RecordPacketTrace(string direction, string rawJson, string endpoint, string userId)
+        {
+            if (string.IsNullOrWhiteSpace(rawJson)) return;
+            string msgType = ExtractMessageType(rawJson);
+            if (msgType == MessageTypes.PING && rawJson.IndexOf("\"Probe\":true", StringComparison.OrdinalIgnoreCase) >= 0)
+                return;
+
+            if (direction == "IN") Interlocked.Increment(ref _totalPacketsIn);
+            else Interlocked.Increment(ref _totalPacketsOut);
+
+            PacketTraceEntry entry = new PacketTraceEntry
+            {
+                Timestamp = DateTime.Now,
+                Direction = direction,
+                MessageType = msgType,
+                EndPoint = endpoint ?? "-",
+                UserId = string.IsNullOrWhiteSpace(userId) ? "-" : userId,
+                ByteLength = Encoding.UTF8.GetByteCount(rawJson),
+                PreviewJson = MaskSensitiveJson(rawJson)
+            };
+
+            lock (_traceLock)
+            {
+                _packetTraces.Enqueue(entry);
+                while (_packetTraces.Count > MaxPacketTraces)
+                    _packetTraces.Dequeue();
+            }
+        }
+
         private void BroadcastSeatUpdateToClients(SeatUpdatedPayload payload)
         {
             ProtocolMessage broadcastMsg = ProtocolMessage.CreateResponse(
@@ -305,7 +780,8 @@ namespace TicketBooking.Server
                 _serverId
             );
             string json = JsonConvert.SerializeObject(broadcastMsg);
-            _connectionManager.Broadcast(json);
+            // Chỉ gửi xuống Client thường, TUYỆT ĐỐI không bắn vào socket Health-Check Probe của LoadBalancer
+            _connectionManager.BroadcastToClientsOnly(json);
         }
 
         private void SendPaymentUpdateToClient(string connectionId, PaymentQrInfoModel result)
@@ -378,7 +854,10 @@ namespace TicketBooking.Server
 
         private void WriteLog(string message)
         {
-            string logLine = $"[{DateTime.Now:HH:mm:ss}] [{_serverId}] {message}";
+            string safeMessage = string.IsNullOrEmpty(message)
+                ? string.Empty
+                : message.Replace("\r", " ").Replace("\n", " ");
+            string logLine = $"[{DateTime.Now:HH:mm:ss}] [{_serverId}] {safeMessage}";
             OnLog?.Invoke(logLine);
 
             try

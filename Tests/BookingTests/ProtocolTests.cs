@@ -106,7 +106,7 @@ public class ProtocolTests
     [Fact]
     public void Message_type_names_are_stable_unique_wire_tokens()
     {
-        var expected = new[] { "PING", "LOGIN", "REGISTER", "REQUEST_REGISTER_OTP", "VERIFY_REGISTER_OTP", "GET_MOVIES", "GET_SHOWTIMES", "GET_SEATS", "HOLD_SEAT", "CANCEL_HOLD", "BUY_TICKET", "GET_HISTORY", "SEAT_UPDATED", "AI_CHAT", "CREATE_PAYMENT_QR", "GET_PAYMENT_STATUS", "CANCEL_PAYMENT_QR", "PAYMENT_UPDATED", "SERVER_SYNC_SEAT", "SERVER_HEARTBEAT" };
+        var expected = new[] { "PING", "LOGIN", "REGISTER", "REQUEST_REGISTER_OTP", "VERIFY_REGISTER_OTP", "REQUEST_RESET_PASSWORD_OTP", "RESET_PASSWORD_WITH_OTP", "GET_MOVIES", "GET_SHOWTIMES", "GET_SEATS", "HOLD_SEAT", "CANCEL_HOLD", "BUY_TICKET", "GET_HISTORY", "SEAT_UPDATED", "AI_CHAT", "CREATE_PAYMENT_QR", "GET_PAYMENT_STATUS", "CANCEL_PAYMENT_QR", "PAYMENT_UPDATED", "GET_MOVIE_REVIEWS", "ADD_MOVIE_REVIEW", "VIEW_SHOWTIME", "WATCHERS_UPDATED", "SYSTEM_ANNOUNCEMENT", "JOIN_MOVIE_CHAT", "SEND_MOVIE_CHAT", "MOVIE_CHAT_MESSAGE", "SERVER_SYNC_SEAT", "SERVER_SYNC_CHAT", "SERVER_SYNC_ANNOUNCEMENT", "SERVER_HEARTBEAT" };
         var actual = typeof(MessageTypes).GetFields().Select(f => (string)f.GetRawConstantValue()).ToArray();
         Assert.Equal(expected.OrderBy(x => x), actual.OrderBy(x => x));
         Assert.Equal(actual.Length, actual.Distinct().Count());
@@ -159,6 +159,21 @@ public class ProtocolTests
         var restoredVerify = JsonConvert.DeserializeObject<ProtocolMessage>(JsonConvert.SerializeObject(verifyReq)).GetData<VerifyRegisterOtpPayload>();
         Assert.Equal("nguyenvana@gmail.com", restoredVerify.Email);
         Assert.Equal("123456", restoredVerify.OtpCode);
+
+        var resetReq = new ProtocolMessage
+        {
+            MessageType = MessageTypes.RESET_PASSWORD_WITH_OTP,
+            Data = JToken.FromObject(new ResetPasswordWithOtpPayload
+            {
+                Email = "nguyenvana@gmail.com",
+                OtpCode = "654321",
+                NewPassword = Base64Helper.Encode("NewSecret#99")
+            })
+        };
+        var restoredReset = JsonConvert.DeserializeObject<ProtocolMessage>(JsonConvert.SerializeObject(resetReq)).GetData<ResetPasswordWithOtpPayload>();
+        Assert.Equal("nguyenvana@gmail.com", restoredReset.Email);
+        Assert.Equal("654321", restoredReset.OtpCode);
+        Assert.Equal("NewSecret#99", Base64Helper.Decode(restoredReset.NewPassword));
     }
 
     [Fact]

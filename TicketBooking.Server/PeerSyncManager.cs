@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Security;
@@ -17,6 +18,16 @@ namespace TicketBooking.Server
     {
         public string Host { get; set; }
         public int Port { get; set; }
+        public bool IsOnline { get; set; }
+        public long LastLatencyMs { get; set; }
+        public DateTime? LastCheckedAt { get; set; }
+        public long TotalSyncedPackets { get; set; }
+
+        public PeerNode()
+        {
+            LastLatencyMs = -1;
+        }
+
         public override string ToString() { return $"{Host}:{Port}"; }
     }
 
@@ -68,12 +79,41 @@ namespace TicketBooking.Server
             }
         }
 
+        public List<PeerNode> GetPeerSnapshots()
+        {
+            return _peers.Select(p => new PeerNode
+            {
+                Host = p.Host,
+                Port = p.Port,
+                IsOnline = p.IsOnline,
+                LastLatencyMs = p.LastLatencyMs,
+                LastCheckedAt = p.LastCheckedAt,
+                TotalSyncedPackets = p.TotalSyncedPackets
+            }).ToList();
+        }
+
         public async Task SyncSeatToPeersAsync(SeatUpdatedPayload payload)
         {
             if (_peers.Count == 0 || payload == null) return;
+            await BroadcastPeerProtocolAsync(MessageTypes.SERVER_SYNC_SEAT, payload, logError: true);
+        }
 
+        public async Task SyncChatToPeersAsync(MovieChatMessageModel chatMessage)
+        {
+            if (_peers.Count == 0 || chatMessage == null) return;
+            await BroadcastPeerProtocolAsync(MessageTypes.SERVER_SYNC_CHAT, chatMessage, logError: false);
+        }
+
+        public async Task SyncAnnouncementToPeersAsync(AnnouncementPayload announcement)
+        {
+            if (_peers.Count == 0 || announcement == null) return;
+            await BroadcastPeerProtocolAsync(MessageTypes.SERVER_SYNC_ANNOUNCEMENT, announcement, logError: false);
+        }
+
+        private async Task BroadcastPeerProtocolAsync(string messageType, object payload, bool logError)
+        {
             ProtocolMessage syncMsg = ProtocolMessage.CreateResponse(
-                MessageTypes.SERVER_SYNC_SEAT,
+                messageType,
                 Guid.NewGuid().ToString(),
                 ResponseStatus.SUCCESS,
                 payload,
@@ -86,7 +126,7 @@ namespace TicketBooking.Server
             await _syncOrderLock.WaitAsync();
             try
             {
-                await Task.WhenAll(_peers.Select(peer => SendToPeerAsync(peer, json, logError: true)));
+                await Task.WhenAll(_peers.Select(peer => SendToPeerAsync(peer, json, logError)));
             }
             finally
             {
@@ -98,11 +138,13 @@ namespace TicketBooking.Server
         {
             if (_peers.Count == 0) return;
 
+            bool firstBeat = true;
             while (!token.IsCancellationRequested)
             {
                 try
                 {
-                    await Task.Delay(15000, token);
+                    await Task.Delay(firstBeat ? 1500 : 10000, token);
+                    firstBeat = false;
                 }
                 catch (TaskCanceledException)
                 {
@@ -126,6 +168,7 @@ namespace TicketBooking.Server
 
         private async Task SendToPeerAsync(PeerNode peer, string jsonLine, bool logError)
         {
+            Stopwatch sw = Stopwatch.StartNew();
             try
             {
                 using (TcpClient client = new TcpClient())
@@ -134,6 +177,9 @@ namespace TicketBooking.Server
                     if (await Task.WhenAny(connectTask, Task.Delay(1500)) != connectTask)
                     {
                         _ = connectTask.ContinueWith(t => { Exception ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                        peer.IsOnline = false;
+                        peer.LastLatencyMs = -1;
+                        peer.LastCheckedAt = DateTime.Now;
                         if (logError) _log($"[PEER_SYNC] Timeout khi đồng bộ sang Node {peer}.");
                         return;
                     }
@@ -154,6 +200,9 @@ namespace TicketBooking.Server
                         if (await Task.WhenAny(authTask, Task.Delay(2000)) != authTask)
                         {
                             _ = authTask.ContinueWith(t => { Exception ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                            peer.IsOnline = false;
+                            peer.LastLatencyMs = -1;
+                            peer.LastCheckedAt = DateTime.Now;
                             if (logError) _log($"[PEER_SYNC] Timeout bắt tay TLS với Node {peer}.");
                             return;
                         }
@@ -174,11 +223,20 @@ namespace TicketBooking.Server
                             {
                             }
                         }
+
+                        sw.Stop();
+                        peer.IsOnline = true;
+                        peer.LastLatencyMs = sw.ElapsedMilliseconds;
+                        peer.LastCheckedAt = DateTime.Now;
+                        peer.TotalSyncedPackets++;
                     }
                 }
             }
             catch (Exception ex)
             {
+                peer.IsOnline = false;
+                peer.LastLatencyMs = -1;
+                peer.LastCheckedAt = DateTime.Now;
                 if (logError)
                 {
                     _log($"[PEER_SYNC] Không thể gửi đồng bộ tới Node {peer} (Node có thể đang tắt): {ex.Message}");

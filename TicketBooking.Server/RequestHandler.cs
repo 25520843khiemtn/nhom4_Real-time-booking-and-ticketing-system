@@ -17,10 +17,26 @@ namespace TicketBooking.Server
         private readonly PaymentQrManager _paymentQrManager;
         private readonly Func<string> _paymentBaseUrlProvider;
         private readonly RegistrationOtpManager _registrationOtpManager;
+        private readonly MovieChatHub _movieChatHub;
+        private readonly Action<ClientSession, int> _onViewShowtimeChanged;
+        private readonly Action<MovieChatMessageModel, bool> _onMovieChatPosted;
+        private readonly Action<AnnouncementPayload> _onRemoteAnnouncementReceived;
+        private readonly Action<string> _onPasswordResetDisconnectUser;
         private readonly int _aiMinIntervalMs;
         private readonly int _aiMaxRequestsPerMinute;
+        private readonly int _maxLoginFailuresPerMinute;
+        private readonly int _loginLockoutSeconds;
         private readonly ConcurrentDictionary<string, Queue<DateTime>> _aiRateWindows =
             new ConcurrentDictionary<string, Queue<DateTime>>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, LoginFailureTracker> _loginFailures =
+            new ConcurrentDictionary<string, LoginFailureTracker>(StringComparer.OrdinalIgnoreCase);
+
+        private sealed class LoginFailureTracker
+        {
+            public readonly object SyncRoot = new object();
+            public readonly Queue<DateTime> FailureUtc = new Queue<DateTime>();
+            public DateTime? LockedUntilUtc;
+        }
 
         public RequestHandler(
             BookingService bookingService,
@@ -31,7 +47,14 @@ namespace TicketBooking.Server
             int aiMaxRequestsPerMinute = 15,
             PaymentQrManager paymentQrManager = null,
             Func<string> paymentBaseUrlProvider = null,
-            RegistrationOtpManager registrationOtpManager = null)
+            RegistrationOtpManager registrationOtpManager = null,
+            MovieChatHub movieChatHub = null,
+            Action<ClientSession, int> onViewShowtimeChanged = null,
+            Action<MovieChatMessageModel, bool> onMovieChatPosted = null,
+            Action<AnnouncementPayload> onRemoteAnnouncementReceived = null,
+            Action<string> onPasswordResetDisconnectUser = null,
+            int maxLoginFailuresPerMinute = 8,
+            int loginLockoutSeconds = 30)
         {
             _bookingService = bookingService;
             _serverId = serverId;
@@ -39,11 +62,18 @@ namespace TicketBooking.Server
             _peerAuthToken = peerAuthToken;
             _aiMinIntervalMs = Math.Max(0, aiMinIntervalMs);
             _aiMaxRequestsPerMinute = Math.Max(0, aiMaxRequestsPerMinute);
+            _maxLoginFailuresPerMinute = Math.Max(0, maxLoginFailuresPerMinute);
+            _loginLockoutSeconds = Math.Max(1, loginLockoutSeconds);
             _aiChatService = new AiChatService(logCallback);
             _paymentQrManager = paymentQrManager;
             _paymentBaseUrlProvider = paymentBaseUrlProvider;
             _registrationOtpManager = registrationOtpManager
                 ?? new RegistrationOtpManager(bookingService, new EmailOtpService(logCallback), logCallback);
+            _movieChatHub = movieChatHub ?? new MovieChatHub();
+            _onViewShowtimeChanged = onViewShowtimeChanged;
+            _onMovieChatPosted = onMovieChatPosted;
+            _onRemoteAnnouncementReceived = onRemoteAnnouncementReceived;
+            _onPasswordResetDisconnectUser = onPasswordResetDisconnectUser;
         }
 
         public string HandleRawMessage(string rawJson, ClientSession session)
@@ -124,6 +154,15 @@ namespace TicketBooking.Server
         {
             string sessionUserId = session != null ? session.UserId : null;
 
+            // Chặn kết nối Health-Check Probe thực hiện các lệnh nghiệp vụ ngoài PING
+            if (session != null && session.IsProbe && !string.Equals(req.MessageType, MessageTypes.PING, StringComparison.Ordinal))
+            {
+                return ProtocolMessage.CreateResponse(
+                    req.MessageType, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Kết nối kiểm tra sức khỏe (Probe) không được phép thực hiện lệnh nghiệp vụ." },
+                    null, _serverId);
+            }
+
             switch (req.MessageType)
             {
                 case MessageTypes.PING:
@@ -161,6 +200,40 @@ namespace TicketBooking.Server
                         MessageTypes.SERVER_SYNC_SEAT, req.RequestId, ResponseStatus.SUCCESS,
                         new { Synced = true }, null, _serverId);
 
+                case MessageTypes.SERVER_SYNC_CHAT:
+                    if (!IsAuthorizedPeer(req, session))
+                    {
+                        return ProtocolMessage.CreateResponse(
+                            MessageTypes.SERVER_SYNC_CHAT, req.RequestId, ResponseStatus.ERROR,
+                            new { Message = "Không có quyền đồng bộ chat liên Server." }, null, _serverId);
+                    }
+                    if (session != null) session.IsPeer = true;
+                    MovieChatMessageModel remoteChat = req.GetData<MovieChatMessageModel>();
+                    if (remoteChat != null && _movieChatHub.TryAddRemoteMessage(remoteChat))
+                    {
+                        _onMovieChatPosted?.Invoke(remoteChat, false);
+                    }
+                    return ProtocolMessage.CreateResponse(
+                        MessageTypes.SERVER_SYNC_CHAT, req.RequestId, ResponseStatus.SUCCESS,
+                        new { Synced = true }, null, _serverId);
+
+                case MessageTypes.SERVER_SYNC_ANNOUNCEMENT:
+                    if (!IsAuthorizedPeer(req, session))
+                    {
+                        return ProtocolMessage.CreateResponse(
+                            MessageTypes.SERVER_SYNC_ANNOUNCEMENT, req.RequestId, ResponseStatus.ERROR,
+                            new { Message = "Không có quyền đồng bộ thông báo liên Server." }, null, _serverId);
+                    }
+                    if (session != null) session.IsPeer = true;
+                    AnnouncementPayload remoteAnn = req.GetData<AnnouncementPayload>();
+                    if (remoteAnn != null)
+                    {
+                        _onRemoteAnnouncementReceived?.Invoke(remoteAnn);
+                    }
+                    return ProtocolMessage.CreateResponse(
+                        MessageTypes.SERVER_SYNC_ANNOUNCEMENT, req.RequestId, ResponseStatus.SUCCESS,
+                        new { Synced = true }, null, _serverId);
+
                 case MessageTypes.LOGIN:
                     return HandleLogin(req, session);
 
@@ -172,6 +245,12 @@ namespace TicketBooking.Server
 
                 case MessageTypes.VERIFY_REGISTER_OTP:
                     return HandleVerifyRegisterOtp(req, session);
+
+                case MessageTypes.REQUEST_RESET_PASSWORD_OTP:
+                    return await HandleRequestResetPasswordOtpAsync(req, session).ConfigureAwait(false);
+
+                case MessageTypes.RESET_PASSWORD_WITH_OTP:
+                    return HandleResetPasswordWithOtp(req, session);
 
                 case MessageTypes.GET_MOVIES:
                     return ProtocolMessage.CreateResponse(
@@ -224,6 +303,21 @@ namespace TicketBooking.Server
                         MessageTypes.GET_HISTORY, req.RequestId, ResponseStatus.SUCCESS,
                         _bookingService.GetUserHistory(historyUser), historyUser, _serverId);
 
+                case MessageTypes.GET_MOVIE_REVIEWS:
+                    return HandleGetMovieReviews(req, session);
+
+                case MessageTypes.ADD_MOVIE_REVIEW:
+                    return HandleAddMovieReview(req, session);
+
+                case MessageTypes.VIEW_SHOWTIME:
+                    return HandleViewShowtime(req, session);
+
+                case MessageTypes.JOIN_MOVIE_CHAT:
+                    return HandleJoinMovieChat(req, session);
+
+                case MessageTypes.SEND_MOVIE_CHAT:
+                    return HandleSendMovieChat(req, session);
+
                 default:
                     return ProtocolMessage.CreateResponse(
                         req.MessageType, req.RequestId, ResponseStatus.ERROR,
@@ -247,11 +341,54 @@ namespace TicketBooking.Server
 
             string validUserId;
             string username = login.Username.Trim();
+            string rateKey = username.ToLowerInvariant();
+
+            if (_maxLoginFailuresPerMinute > 0)
+            {
+                LoginFailureTracker tracker;
+                if (_loginFailures.TryGetValue(rateKey, out tracker))
+                {
+                    lock (tracker.SyncRoot)
+                    {
+                        DateTime nowUtc = DateTime.UtcNow;
+                        if (tracker.LockedUntilUtc.HasValue && tracker.LockedUntilUtc.Value > nowUtc)
+                        {
+                            int waitSec = (int)Math.Ceiling((tracker.LockedUntilUtc.Value - nowUtc).TotalSeconds);
+                            return ProtocolMessage.CreateResponse(
+                                MessageTypes.LOGIN, req.RequestId, ResponseStatus.ERROR,
+                                new { Message = $"Tài khoản tạm khóa đăng nhập do nhập sai nhiều lần. Vui lòng thử lại sau {waitSec} giây." },
+                                null, _serverId);
+                        }
+                    }
+                }
+            }
+
             if (!_bookingService.Login(username, decodedPassword, out validUserId))
             {
+                if (_maxLoginFailuresPerMinute > 0)
+                {
+                    LoginFailureTracker tracker = _loginFailures.GetOrAdd(rateKey, _ => new LoginFailureTracker());
+                    lock (tracker.SyncRoot)
+                    {
+                        DateTime nowUtc = DateTime.UtcNow;
+                        while (tracker.FailureUtc.Count > 0 && (nowUtc - tracker.FailureUtc.Peek()).TotalSeconds > 60)
+                            tracker.FailureUtc.Dequeue();
+                        tracker.FailureUtc.Enqueue(nowUtc);
+                        if (tracker.FailureUtc.Count >= _maxLoginFailuresPerMinute)
+                        {
+                            tracker.LockedUntilUtc = nowUtc.AddSeconds(_loginLockoutSeconds);
+                            tracker.FailureUtc.Clear();
+                            _log($"[AUTH_LOCK] Tạm khóa đăng nhập '{username}' trong {_loginLockoutSeconds}s do nhập sai {_maxLoginFailuresPerMinute} lần.");
+                        }
+                    }
+                }
+
                 _log($"[{session?.EndPoint}] Đăng nhập thất bại: '{username}'.");
                 return ProtocolMessage.CreateResponse(MessageTypes.LOGIN, req.RequestId, ResponseStatus.ERROR, new { Message = "Sai tên đăng nhập/Gmail hoặc mật khẩu." }, null, _serverId);
             }
+
+            LoginFailureTracker cleared;
+            _loginFailures.TryRemove(rateKey, out cleared);
 
             if (session != null) session.UserId = validUserId;
             _log($"[{session?.EndPoint}] Đăng nhập thành công: User = {validUserId} ({username})");
@@ -370,6 +507,97 @@ namespace TicketBooking.Server
                 null, _serverId);
         }
 
+        private async Task<ProtocolMessage> HandleRequestResetPasswordOtpAsync(ProtocolMessage req, ClientSession session)
+        {
+            RequestResetPasswordOtpPayload payload = req.GetData<RequestResetPasswordOtpPayload>();
+            if (payload == null || string.IsNullOrWhiteSpace(payload.Email))
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.REQUEST_RESET_PASSWORD_OTP, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Vui lòng nhập địa chỉ Gmail đã đăng ký." },
+                    null, _serverId);
+            }
+
+            OtpRequestResult result = await _registrationOtpManager
+                .RequestPasswordResetOtpAsync(payload.Email)
+                .ConfigureAwait(false);
+
+            if (!result.Success)
+            {
+                _log($"[{session?.EndPoint}] Yêu cầu OTP quên mật khẩu bị từ chối ({payload.Email}): {result.Message}");
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.REQUEST_RESET_PASSWORD_OTP, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = result.Message },
+                    null, _serverId);
+            }
+
+            return ProtocolMessage.CreateResponse(
+                MessageTypes.REQUEST_RESET_PASSWORD_OTP, req.RequestId, ResponseStatus.SUCCESS,
+                new
+                {
+                    Message = result.Message,
+                    MaskedEmail = result.MaskedEmail,
+                    ExpiresInSeconds = result.ExpiresInSeconds,
+                    ResendCooldownSeconds = result.ResendCooldownSeconds,
+                    UsedDevLogFallback = result.UsedDevLogFallback
+                },
+                null, _serverId);
+        }
+
+        private ProtocolMessage HandleResetPasswordWithOtp(ProtocolMessage req, ClientSession session)
+        {
+            ResetPasswordWithOtpPayload payload = req.GetData<ResetPasswordWithOtpPayload>();
+            if (payload == null ||
+                string.IsNullOrWhiteSpace(payload.Email) ||
+                string.IsNullOrWhiteSpace(payload.OtpCode) ||
+                string.IsNullOrWhiteSpace(payload.NewPassword))
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.RESET_PASSWORD_WITH_OTP, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Vui lòng nhập đầy đủ Gmail, mã xác nhận 6 chữ số và mật khẩu mới." },
+                    null, _serverId);
+            }
+
+            string decodedNewPassword;
+            try { decodedNewPassword = Base64Helper.Decode(payload.NewPassword); }
+            catch (FormatException)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.RESET_PASSWORD_WITH_OTP, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Mật khẩu mới không đúng định dạng Base64." },
+                    null, _serverId);
+            }
+
+            OtpVerifyResult result = _registrationOtpManager.VerifyAndResetPassword(
+                payload.Email,
+                payload.OtpCode,
+                decodedNewPassword);
+
+            if (!result.Success)
+            {
+                _log($"[{session?.EndPoint}] Đặt lại mật khẩu thất bại ({payload.Email}): {result.Message}");
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.RESET_PASSWORD_WITH_OTP, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = result.Message },
+                    null, _serverId);
+            }
+
+            if (!string.IsNullOrWhiteSpace(result.Username))
+            {
+                _onPasswordResetDisconnectUser?.Invoke(result.Username);
+            }
+
+            return ProtocolMessage.CreateResponse(
+                MessageTypes.RESET_PASSWORD_WITH_OTP, req.RequestId, ResponseStatus.SUCCESS,
+                new
+                {
+                    Message = result.Message,
+                    Username = result.Username,
+                    Email = result.Email
+                },
+                null, _serverId);
+        }
+
         private ProtocolMessage HandleHoldSeat(ProtocolMessage req, ClientSession session)
         {
             string activeUser;
@@ -428,7 +656,15 @@ namespace TicketBooking.Server
             TransactionModel transaction;
             List<SeatModel> soldSeats;
             string message;
-            bool ok = _bookingService.BuyTickets(activeUser, payload.ShowtimeId, targetSeats, out transaction, out soldSeats, out message);
+            bool ok = _bookingService.BuyTickets(
+                activeUser,
+                payload.ShowtimeId,
+                targetSeats,
+                payload.Combos,
+                payload.VoucherCode,
+                out transaction,
+                out soldSeats,
+                out message);
 
             return ProtocolMessage.CreateResponse(
                 MessageTypes.BUY_TICKET, req.RequestId, ok ? ResponseStatus.SUCCESS : ResponseStatus.ERROR,
@@ -555,6 +791,8 @@ namespace TicketBooking.Server
                 session != null ? session.ConnectionId : null,
                 payload.ShowtimeId,
                 payload.SeatIds,
+                payload.Combos,
+                payload.VoucherCode,
                 baseUrl,
                 out info,
                 out errorMsg);
@@ -643,6 +881,167 @@ namespace TicketBooking.Server
             return ProtocolMessage.CreateResponse(
                 MessageTypes.CANCEL_PAYMENT_QR, req.RequestId, ResponseStatus.SUCCESS,
                 info,
+                activeUser, _serverId);
+        }
+
+        private ProtocolMessage HandleGetMovieReviews(ProtocolMessage req, ClientSession session)
+        {
+            string sessionUser = session != null ? session.UserId : null;
+            GetMovieReviewsPayload payload = req.GetData<GetMovieReviewsPayload>();
+            if (payload == null || payload.MovieId <= 0)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.GET_MOVIE_REVIEWS, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Thiếu MovieId hợp lệ." },
+                    sessionUser, _serverId);
+            }
+
+            MovieReviewSummaryModel summary = _bookingService.GetMovieReviews(payload.MovieId, sessionUser);
+            return ProtocolMessage.CreateResponse(
+                MessageTypes.GET_MOVIE_REVIEWS, req.RequestId, ResponseStatus.SUCCESS,
+                summary,
+                sessionUser, _serverId);
+        }
+
+        private ProtocolMessage HandleAddMovieReview(ProtocolMessage req, ClientSession session)
+        {
+            string activeUser;
+            ProtocolMessage authErr;
+            if (!TryGetAuthenticatedUser(req, session, "Vui lòng đăng nhập để gửi đánh giá phim.", out activeUser, out authErr))
+                return authErr;
+
+            AddMovieReviewPayload payload = req.GetData<AddMovieReviewPayload>();
+            if (payload == null || payload.MovieId <= 0)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.ADD_MOVIE_REVIEW, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Dữ liệu đánh giá phim không hợp lệ." },
+                    activeUser, _serverId);
+            }
+
+            MovieReviewModel saved;
+            string errorMsg;
+            bool ok = _bookingService.AddOrUpdateMovieReview(activeUser, payload.MovieId, payload.Rating, payload.Comment, out saved, out errorMsg);
+            if (!ok)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.ADD_MOVIE_REVIEW, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = errorMsg ?? "Không thể lưu đánh giá phim." },
+                    activeUser, _serverId);
+            }
+
+            MovieReviewSummaryModel updatedSummary = _bookingService.GetMovieReviews(payload.MovieId, activeUser);
+            return ProtocolMessage.CreateResponse(
+                MessageTypes.ADD_MOVIE_REVIEW, req.RequestId, ResponseStatus.SUCCESS,
+                new { Message = "Cảm ơn bạn đã đánh giá bộ phim!", Review = saved, Summary = updatedSummary },
+                activeUser, _serverId);
+        }
+
+        private ProtocolMessage HandleViewShowtime(ProtocolMessage req, ClientSession session)
+        {
+            string activeUser;
+            ProtocolMessage authError;
+            if (!TryGetAuthenticatedUser(req, session, "Vui lòng đăng nhập để xem trạng thái suất chiếu.", out activeUser, out authError))
+                return authError;
+
+            ViewShowtimePayload payload = req.GetData<ViewShowtimePayload>();
+            int showtimeId = payload != null ? Math.Max(0, payload.ShowtimeId) : 0;
+
+            _onViewShowtimeChanged?.Invoke(session, showtimeId);
+            return ProtocolMessage.CreateResponse(
+                MessageTypes.VIEW_SHOWTIME, req.RequestId, ResponseStatus.SUCCESS,
+                new { ShowtimeId = showtimeId },
+                activeUser, _serverId);
+        }
+
+        private ProtocolMessage HandleJoinMovieChat(ProtocolMessage req, ClientSession session)
+        {
+            string activeUser;
+            ProtocolMessage authError;
+            if (!TryGetAuthenticatedUser(req, session, "Vui lòng đăng nhập để tham gia phòng chat phim.", out activeUser, out authError))
+                return authError;
+
+            MovieChatJoinPayload payload = req.GetData<MovieChatJoinPayload>();
+            int movieId = payload != null ? Math.Max(0, payload.MovieId) : 0;
+
+            if (session != null)
+            {
+                session.ViewingMovieChatId = movieId;
+            }
+
+            List<MovieChatMessageModel> history = movieId > 0
+                ? _movieChatHub.GetHistory(movieId)
+                : new List<MovieChatMessageModel>();
+
+            return ProtocolMessage.CreateResponse(
+                MessageTypes.JOIN_MOVIE_CHAT, req.RequestId, ResponseStatus.SUCCESS,
+                new { MovieId = movieId, Messages = history },
+                activeUser, _serverId);
+        }
+
+        private ProtocolMessage HandleSendMovieChat(ProtocolMessage req, ClientSession session)
+        {
+            string activeUser;
+            ProtocolMessage authErr;
+            if (!TryGetAuthenticatedUser(req, session, "Vui lòng đăng nhập để tham gia thảo luận phim.", out activeUser, out authErr))
+                return authErr;
+
+            SendMovieChatPayload payload = req.GetData<SendMovieChatPayload>();
+            if (payload == null || payload.MovieId <= 0)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.SEND_MOVIE_CHAT, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = "Thiếu thông tin phòng chat phim." },
+                    activeUser, _serverId);
+            }
+
+            if (session != null && session.ViewingMovieChatId != payload.MovieId)
+            {
+                session.ViewingMovieChatId = payload.MovieId;
+            }
+
+            string username;
+            string fullName;
+            string email;
+            if (!_bookingService.TryGetUserContactById(activeUser, out username, out fullName, out email))
+            {
+                username = activeUser;
+                fullName = activeUser;
+            }
+
+            bool hasPurchased = false;
+            try
+            {
+                MovieReviewSummaryModel revSummary = _bookingService.GetMovieReviews(payload.MovieId, activeUser);
+                hasPurchased = revSummary != null && revSummary.UserHasPurchased;
+            }
+            catch { }
+
+            MovieChatMessageModel created;
+            string errorMsg;
+            bool ok = _movieChatHub.TryAddLocalMessage(
+                payload.MovieId,
+                username,
+                fullName,
+                payload.Message,
+                hasPurchased,
+                out created,
+                out errorMsg);
+
+            if (!ok)
+            {
+                return ProtocolMessage.CreateResponse(
+                    MessageTypes.SEND_MOVIE_CHAT, req.RequestId, ResponseStatus.ERROR,
+                    new { Message = errorMsg ?? "Không thể gửi tin nhắn." },
+                    activeUser, _serverId);
+            }
+
+            _log?.Invoke($"[MOVIE_CHAT] User '{username}' (Phim #{payload.MovieId}): {created.Message}");
+            _onMovieChatPosted?.Invoke(created, true);
+
+            return ProtocolMessage.CreateResponse(
+                MessageTypes.SEND_MOVIE_CHAT, req.RequestId, ResponseStatus.SUCCESS,
+                created,
                 activeUser, _serverId);
         }
     }

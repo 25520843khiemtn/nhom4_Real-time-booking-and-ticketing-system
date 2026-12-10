@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -23,6 +24,7 @@ namespace TicketBooking.LoadBalancer
         private readonly List<string> _allowedNodeThumbprints;
         private readonly string _tlsTargetHost;
         private readonly object _selectLock = new object();
+        private readonly object _consoleLock = new object();
         private int _roundRobinIndex = 0;
         private TcpListener _listener;
         private CancellationTokenSource _cts;
@@ -79,7 +81,7 @@ namespace TicketBooking.LoadBalancer
             }
         }
 
-        private BackendNode SelectNextNode()
+        private BackendNode SelectAndReserveNextNode()
         {
             lock (_selectLock)
             {
@@ -92,15 +94,20 @@ namespace TicketBooking.LoadBalancer
 
                 BackendNode chosen = candidates[_roundRobinIndex % candidates.Count];
                 _roundRobinIndex = (_roundRobinIndex + 1) % int.MaxValue;
+                // Tăng bộ đếm ngay trong khóa để chống Thundering Herd khi nhiều client kết nối đồng loạt
+                chosen.IncrementConnections();
                 return chosen;
             }
         }
 
         private async Task HandleClientProxyAsync(TcpClient client, CancellationToken token)
         {
-            string clientEp = client.Client.RemoteEndPoint?.ToString() ?? "Unknown";
+            string clientEp = "Unknown";
+            try { clientEp = client.Client.RemoteEndPoint?.ToString() ?? "Unknown"; } catch { }
+
             BackendNode selectedNode = null;
             TcpClient backendClient = null;
+            bool connectionCounted = false;
 
             try
             {
@@ -108,12 +115,13 @@ namespace TicketBooking.LoadBalancer
                 int attempts = _nodes.Count;
                 while (attempts > 0)
                 {
-                    selectedNode = SelectNextNode();
+                    selectedNode = SelectAndReserveNextNode();
                     if (selectedNode == null)
                     {
                         Log($"[FAIL] Client {clientEp} không thể kết nối: Không có Backend Server nào hoạt động.");
                         return;
                     }
+                    connectionCounted = true;
 
                     try
                     {
@@ -121,6 +129,7 @@ namespace TicketBooking.LoadBalancer
                         Task connectTask = backendClient.ConnectAsync(selectedNode.Host, selectedNode.Port);
                         if (await Task.WhenAny(connectTask, Task.Delay(2000, token)) != connectTask)
                         {
+                            _ = connectTask.ContinueWith(t => { Exception ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
                             throw new TimeoutException("Timeout kết nối Backend.");
                         }
                         await connectTask;
@@ -129,22 +138,27 @@ namespace TicketBooking.LoadBalancer
                     catch
                     {
                         selectedNode.IsAlive = false;
-                        if (backendClient != null) { backendClient.Close(); backendClient = null; }
-                        Log($"[FAILOVER] {selectedNode} không phản hồi -> Đánh dấu OFFLINE và thử Server khác.");
+                        selectedNode.DecrementConnections();
+                        connectionCounted = false;
+                        try { if (backendClient != null) backendClient.Close(); } catch { }
+                        backendClient = null;
+                        Log($"[FAILOVER] {selectedNode} không phản hồi -> Đánh dấu OFFLINE và thử Server khác.", ConsoleColor.Red);
+                        PrintStatusDashboard();
                         attempts--;
                     }
                 }
 
                 if (backendClient == null) return;
 
-                selectedNode.IncrementConnections();
-                Log($"[DISPATCH] Client {clientEp} ---> {selectedNode} | Đang tải: {selectedNode.ActiveConnections} Client");
+                Log($"[DISPATCH] Client {clientEp} ---> {selectedNode} | Đang tải: {selectedNode.ActiveConnections} | Tổng đã chia: {selectedNode.TotalHandledConnections}", ConsoleColor.Cyan);
+                PrintStatusDashboard();
 
                 NetworkStream clientStream = client.GetStream();
                 NetworkStream backendStream = backendClient.GetStream();
 
                 // Chuyển tiếp luồng byte 2 chiều (giữ nguyên toàn vẹn phiên mã hóa TLS 1.2)
                 using (CancellationTokenSource proxyCts = CancellationTokenSource.CreateLinkedTokenSource(token))
+                using (token.Register(() => { try { client.Close(); } catch { } try { backendClient.Close(); } catch { } }))
                 {
                     Task c2s = PipeStreamAsync(clientStream, backendStream, proxyCts.Token);
                     Task s2c = PipeStreamAsync(backendStream, clientStream, proxyCts.Token);
@@ -158,10 +172,11 @@ namespace TicketBooking.LoadBalancer
             }
             finally
             {
-                if (selectedNode != null && backendClient != null)
+                if (connectionCounted && selectedNode != null)
                 {
                     selectedNode.DecrementConnections();
-                    Log($"[CLOSED] Client {clientEp} ngắt khỏi {selectedNode} | Còn lại: {selectedNode.ActiveConnections} Client");
+                    Log($"[CLOSED] Client {clientEp} ngắt khỏi {selectedNode} | Còn lại: {selectedNode.ActiveConnections} Client", ConsoleColor.DarkGray);
+                    PrintStatusDashboard();
                 }
                 try { if (backendClient != null) backendClient.Close(); } catch { }
                 try { client.Close(); } catch { }
@@ -194,21 +209,37 @@ namespace TicketBooking.LoadBalancer
 
         private async Task HealthCheckLoopAsync(CancellationToken token)
         {
+            bool firstRound = true;
             while (!token.IsCancellationRequested)
             {
-                if (_nodes.Count > 0)
+                try
                 {
-                    Task[] checks = _nodes.Select(async node =>
+                    if (_nodes.Count > 0)
                     {
-                        bool currentlyAlive = await CheckNodeAliveAsync(node);
-                        if (currentlyAlive != node.IsAlive)
+                        int changedCount = 0;
+                        Task[] checks = _nodes.Select(async node =>
                         {
-                            node.IsAlive = currentlyAlive;
-                            Log($"[HEALTH] {node} chuyển trạng thái -> {(currentlyAlive ? "ONLINE" : "OFFLINE")}");
-                        }
-                    }).ToArray();
+                            bool currentlyAlive = await CheckNodeAliveAsync(node);
+                            if (currentlyAlive != node.IsAlive)
+                            {
+                                node.IsAlive = currentlyAlive;
+                                Interlocked.Increment(ref changedCount);
+                                Log($"[HEALTH] {node} chuyển trạng thái -> {(currentlyAlive ? "ONLINE" : "OFFLINE")}",
+                                    currentlyAlive ? ConsoleColor.Green : ConsoleColor.Red);
+                            }
+                        }).ToArray();
 
-                    await Task.WhenAll(checks);
+                        await Task.WhenAll(checks);
+                        if (firstRound || Volatile.Read(ref changedCount) > 0)
+                        {
+                            firstRound = false;
+                            PrintStatusDashboard();
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log($"[HEALTH_ERR] Lỗi vòng kiểm tra sức khỏe node: {ex.Message}", ConsoleColor.Yellow);
                 }
 
                 try { await Task.Delay(_healthCheckIntervalMs, token); }
@@ -218,6 +249,7 @@ namespace TicketBooking.LoadBalancer
 
         private async Task<bool> CheckNodeAliveAsync(BackendNode node)
         {
+            Stopwatch sw = Stopwatch.StartNew();
             try
             {
                 using (TcpClient probe = new TcpClient())
@@ -226,12 +258,17 @@ namespace TicketBooking.LoadBalancer
                     if (await Task.WhenAny(connectTask, Task.Delay(1500)) != connectTask)
                     {
                         _ = connectTask.ContinueWith(t => { Exception ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                        node.RecordProbeLatency(-1);
                         return false;
                     }
                     await connectTask;
 
                     if (!_useTlsPingProbe)
+                    {
+                        sw.Stop();
+                        node.RecordProbeLatency(sw.ElapsedMilliseconds);
                         return true;
+                    }
 
                     string targetHost = _tlsTargetHost ?? node.Host;
                     using (SslStream sslStream = new SslStream(
@@ -248,6 +285,7 @@ namespace TicketBooking.LoadBalancer
                         if (await Task.WhenAny(authTask, Task.Delay(2000)) != authTask)
                         {
                             _ = authTask.ContinueWith(t => { Exception ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                            node.RecordProbeLatency(-1);
                             return false;
                         }
                         await authTask;
@@ -255,30 +293,113 @@ namespace TicketBooking.LoadBalancer
                         using (StreamWriter writer = new StreamWriter(sslStream, new UTF8Encoding(false), 1024, leaveOpen: true) { AutoFlush = true })
                         using (StreamReader reader = new StreamReader(sslStream, new UTF8Encoding(false), false, 1024, leaveOpen: true))
                         {
-                            string pingJson = "{\"MessageType\":\"PING\",\"RequestId\":\"" + Guid.NewGuid().ToString("N") + "\",\"Data\":{\"Probe\":true}}";
+                            string requestId = Guid.NewGuid().ToString("N");
+                            string pingJson = "{\"MessageType\":\"PING\",\"RequestId\":\"" + requestId + "\",\"Data\":{\"Probe\":true}}";
                             await writer.WriteLineAsync(pingJson);
 
                             Task<string> readTask = reader.ReadLineAsync();
                             if (await Task.WhenAny(readTask, Task.Delay(1500)) != readTask)
+                            {
+                                _ = readTask.ContinueWith(t => { Exception ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                                node.RecordProbeLatency(-1);
                                 return false;
+                            }
 
                             string reply = await readTask;
-                            return !string.IsNullOrWhiteSpace(reply)
+                            bool ok = !string.IsNullOrWhiteSpace(reply)
+                                && reply.IndexOf(requestId, StringComparison.OrdinalIgnoreCase) >= 0
                                 && reply.IndexOf("PONG", StringComparison.OrdinalIgnoreCase) >= 0
                                 && reply.IndexOf("SUCCESS", StringComparison.OrdinalIgnoreCase) >= 0;
+                            sw.Stop();
+                            node.RecordProbeLatency(ok ? sw.ElapsedMilliseconds : -1);
+                            return ok;
                         }
                     }
                 }
             }
             catch
             {
+                node.RecordProbeLatency(-1);
                 return false;
             }
         }
 
-        private void Log(string message)
+        public void PrintStatusDashboard()
         {
-            Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] [LB] {message}");
+            lock (_consoleLock)
+            {
+                long totalDispatched = _nodes.Sum(n => n.TotalHandledConnections);
+                int totalActive = _nodes.Sum(n => n.ActiveConnections);
+                int onlineCount = _nodes.Count(n => n.IsAlive);
+
+                WriteColoredLine("┌───────────────────┬──────────────────────┬─────────┬────────┬───────┬─────────┬────────┐", ConsoleColor.DarkCyan);
+                WriteColoredLine(
+                    string.Format("│ {0,-17} │ {1,-20} │ {2,-7} │ {3,6} │ {4,5} │ {5,7} │ {6,6} │",
+                        "SERVER NODE", "ENDPOINT", "STATUS", "ACTIVE", "TOTAL", "SHARE %", "PING"),
+                    ConsoleColor.Cyan);
+                WriteColoredLine("├───────────────────┼──────────────────────┼─────────┼────────┼───────┼─────────┼────────┤", ConsoleColor.DarkCyan);
+
+                foreach (BackendNode n in _nodes)
+                {
+                    double share = totalDispatched > 0
+                        ? Math.Round(n.TotalHandledConnections * 100.0 / totalDispatched, 1)
+                        : 0.0;
+                    string statusText = n.IsAlive ? "ONLINE" : "OFFLINE";
+                    string endpoint = n.Host + ":" + n.Port;
+                    string pingText = n.IsAlive && n.LastProbeMs >= 0 ? (n.LastProbeMs + "ms") : "--";
+
+                    string line = string.Format("│ {0,-17} │ {1,-20} │ {2,-7} │ {3,6} │ {4,5} │ {5,6:0.0}% │ {6,6} │",
+                        Truncate(n.Name, 17),
+                        Truncate(endpoint, 20),
+                        statusText,
+                        n.ActiveConnections,
+                        n.TotalHandledConnections,
+                        share,
+                        pingText);
+
+                    WriteColoredLine(line, n.IsAlive ? ConsoleColor.Green : ConsoleColor.Red);
+                }
+
+                WriteColoredLine("└───────────────────┴──────────────────────┴─────────┴────────┴───────┴─────────┴────────┘", ConsoleColor.DarkCyan);
+                WriteColoredLine(
+                    $"  Thuật toán: Least Connections + Round-Robin | Online: {onlineCount}/{_nodes.Count} | Đang phục vụ: {totalActive} Client | Tổng phiên: {totalDispatched}",
+                    ConsoleColor.Yellow);
+            }
+        }
+
+        private static string Truncate(string value, int maxLen)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            return value.Length <= maxLen ? value : value.Substring(0, maxLen - 1) + "…";
+        }
+
+        private void Log(string message, ConsoleColor? color = null)
+        {
+            lock (_consoleLock)
+            {
+                WriteColoredLine($"[{DateTime.Now:HH:mm:ss}] [LB] {message}", color);
+            }
+        }
+
+        private static void WriteColoredLine(string text, ConsoleColor? color)
+        {
+            if (!color.HasValue)
+            {
+                Console.WriteLine(text);
+                return;
+            }
+
+            try
+            {
+                ConsoleColor prev = Console.ForegroundColor;
+                Console.ForegroundColor = color.Value;
+                Console.WriteLine(text);
+                Console.ForegroundColor = prev;
+            }
+            catch
+            {
+                Console.WriteLine(text);
+            }
         }
     }
 }

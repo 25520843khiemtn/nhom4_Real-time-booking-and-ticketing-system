@@ -24,6 +24,12 @@ namespace TicketBooking.Server
             public string RoomName;
             public DateTime StartTime;
             public List<string> SeatIds;
+            public List<ComboOrderItem> Combos;
+            public string ComboSummary;
+            public decimal TicketSubtotal;
+            public decimal ComboTotal;
+            public string VoucherCode;
+            public decimal DiscountAmount;
             public decimal TotalPrice;
             public DateTime ExpiresAtUtc;
             public string Status;
@@ -55,6 +61,20 @@ namespace TicketBooking.Server
             out PaymentQrInfoModel info,
             out string errorMessage)
         {
+            return CreateSession(userId, connectionId, showtimeId, rawSeatIds, null, null, publicBaseUrl, out info, out errorMessage);
+        }
+
+        public bool CreateSession(
+            string userId,
+            string connectionId,
+            int showtimeId,
+            List<string> rawSeatIds,
+            List<ComboOrderItem> combos,
+            string voucherCode,
+            string publicBaseUrl,
+            out PaymentQrInfoModel info,
+            out string errorMessage)
+        {
             info = null;
             errorMessage = null;
 
@@ -71,11 +91,33 @@ namespace TicketBooking.Server
                 return false;
             }
 
+            ShowtimeModel bookableShowtime;
+            string bookableErr;
+            if (!_bookingService.ValidateShowtimeBookable(showtimeId, out bookableShowtime, out bookableErr))
+            {
+                errorMessage = bookableErr;
+                return false;
+            }
+
+            string coupleErr;
+            if (!CinemaPricingCatalog.ValidateCoupleSeatSelection(seatIds, out coupleErr))
+            {
+                errorMessage = coupleErr;
+                return false;
+            }
+
             ShowtimeModel showtime;
             string movieTitle;
             if (!_bookingService.GetShowtimeWithMovieTitle(showtimeId, out showtime, out movieTitle))
             {
                 errorMessage = $"Suất chiếu {showtimeId} không tồn tại.";
+                return false;
+            }
+
+            OrderPricingBreakdown pricing = CinemaPricingCatalog.CalculateOrderPricing(showtime.TicketPrice, seatIds, combos, voucherCode);
+            if (!string.IsNullOrWhiteSpace(voucherCode) && !pricing.VoucherValid)
+            {
+                errorMessage = pricing.VoucherMessage ?? "Mã giảm giá không hợp lệ.";
                 return false;
             }
 
@@ -113,12 +155,14 @@ namespace TicketBooking.Server
             }
 
             CleanupOldSessions();
+            CancelPendingSessionsForUser(userId);
 
             string token = GenerateToken();
             string baseUrl = string.IsNullOrWhiteSpace(publicBaseUrl)
                 ? "http://127.0.0.1:9001"
                 : publicBaseUrl.TrimEnd('/');
 
+            double qrDurationSec = Math.Min(300, Math.Max(2, minRemainingSec));
             PaymentSession session = new PaymentSession
             {
                 Token = token,
@@ -130,8 +174,14 @@ namespace TicketBooking.Server
                 RoomName = showtime.RoomName ?? "Phòng chiếu",
                 StartTime = showtime.StartTime,
                 SeatIds = seatIds,
-                TotalPrice = showtime.TicketPrice * seatIds.Count,
-                ExpiresAtUtc = DateTime.UtcNow.AddSeconds(Math.Max(5, minRemainingSec)),
+                Combos = combos != null ? new List<ComboOrderItem>(combos) : null,
+                ComboSummary = pricing.ComboSummary,
+                TicketSubtotal = pricing.TicketSubtotal,
+                ComboTotal = pricing.ComboTotal,
+                VoucherCode = pricing.AppliedVoucherCode,
+                DiscountAmount = pricing.DiscountAmount,
+                TotalPrice = pricing.FinalTotal,
+                ExpiresAtUtc = DateTime.UtcNow.AddSeconds(qrDurationSec),
                 Status = PaymentQrStatus.PENDING,
                 Message = "Đang chờ xác nhận thanh toán qua mã QR."
             };
@@ -201,6 +251,8 @@ namespace TicketBooking.Server
             string userId;
             int showtimeId;
             List<string> seatIds;
+            List<ComboOrderItem> combos;
+            string voucherCode;
             string connectionId;
 
             lock (session.SyncLock)
@@ -215,13 +267,15 @@ namespace TicketBooking.Server
                 userId = session.UserId;
                 showtimeId = session.ShowtimeId;
                 seatIds = new List<string>(session.SeatIds);
+                combos = session.Combos != null ? new List<ComboOrderItem>(session.Combos) : null;
+                voucherCode = session.VoucherCode;
                 connectionId = session.ConnectionId;
             }
 
             TransactionModel tx;
             List<SeatModel> soldSeats;
             string buyMessage;
-            bool ok = _bookingService.BuyTickets(userId, showtimeId, seatIds, out tx, out soldSeats, out buyMessage);
+            bool ok = _bookingService.BuyTickets(userId, showtimeId, seatIds, combos, voucherCode, out tx, out soldSeats, out buyMessage);
 
             PaymentQrInfoModel snapshot;
             lock (session.SyncLock)
@@ -290,6 +344,49 @@ namespace TicketBooking.Server
             return snapshot;
         }
 
+        public bool HasActivePendingSession(string userId)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+                return false;
+
+            foreach (PaymentSession session in _sessions.Values)
+            {
+                if (!string.Equals(session.UserId, userId, StringComparison.Ordinal))
+                    continue;
+
+                lock (session.SyncLock)
+                {
+                    MarkExpiredIfNeededLocked(session);
+                    if (session.Status == PaymentQrStatus.PENDING || session.Processing)
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void CancelPendingSessionsForUser(string userId)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+                return;
+
+            foreach (PaymentSession existing in _sessions.Values)
+            {
+                if (!string.Equals(existing.UserId, userId, StringComparison.Ordinal))
+                    continue;
+
+                lock (existing.SyncLock)
+                {
+                    MarkExpiredIfNeededLocked(existing);
+                    if (existing.Status == PaymentQrStatus.PENDING && !existing.Processing)
+                    {
+                        existing.Status = PaymentQrStatus.CANCELLED;
+                        existing.Message = "Phiên QR cũ đã được thay thế bởi mã QR thanh toán mới.";
+                    }
+                }
+            }
+        }
+
         private static void MarkExpiredIfNeededLocked(PaymentSession session)
         {
             if (session.Status == PaymentQrStatus.PENDING && !session.Processing && DateTime.UtcNow >= session.ExpiresAtUtc)
@@ -312,6 +409,11 @@ namespace TicketBooking.Server
                 RoomName = s.RoomName,
                 StartTime = s.StartTime,
                 SeatIds = new List<string>(s.SeatIds),
+                TicketSubtotal = s.TicketSubtotal,
+                ComboTotal = s.ComboTotal,
+                ComboSummary = s.ComboSummary,
+                VoucherCode = s.VoucherCode,
+                DiscountAmount = s.DiscountAmount,
                 TotalPrice = s.TotalPrice,
                 RemainingSeconds = s.Status == PaymentQrStatus.PENDING ? rem : 0,
                 Message = s.Message,

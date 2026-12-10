@@ -13,6 +13,7 @@ namespace TicketBooking.Server
         private readonly string _sqlConnectionString;
         private readonly string _serverId;
         private readonly string _port;
+        private readonly BookingService _liveBookingService;
         private SqlBookingRepository _sqlRepo;
 
         private List<MovieModel> _movies = new List<MovieModel>();
@@ -27,16 +28,17 @@ namespace TicketBooking.Server
             public override string ToString() { return Text; }
         }
 
-        public FrmShowtimeAdmin() : this(null, "Server-1", "8001")
+        public FrmShowtimeAdmin() : this(null, "Server-1", "8001", null)
         {
         }
 
-        public FrmShowtimeAdmin(string sqlConnectionString, string serverId, string port)
+        public FrmShowtimeAdmin(string sqlConnectionString, string serverId, string port, BookingService liveBookingService = null)
         {
             InitializeComponent();
             _sqlConnectionString = sqlConnectionString != null ? sqlConnectionString.Trim() : string.Empty;
             _serverId = string.IsNullOrWhiteSpace(serverId) ? "Server-1" : serverId.Trim();
             _port = string.IsNullOrWhiteSpace(port) ? "8001" : port.Trim();
+            _liveBookingService = liveBookingService;
 
             dtpFilterDate.ShowCheckBox = true;
             dtpFilterDate.Checked = false;
@@ -154,8 +156,8 @@ namespace TicketBooking.Server
 
         private void LoadInMemoryReadOnly()
         {
-            InMemoryBookingRepository ramRepo = new InMemoryBookingRepository();
-            _movies = ramRepo.GetMovies();
+            BookingService source = _liveBookingService ?? new BookingService(new InMemoryBookingRepository(), _ => { });
+            _movies = source.GetMovies() ?? new List<MovieModel>();
             _rooms = new List<RoomModel>
             {
                 new RoomModel { RoomId = 1, RoomName = "Phòng 01", TotalSeats = 15 },
@@ -166,19 +168,22 @@ namespace TicketBooking.Server
             _allShowtimes = new List<ShowtimeAdminModel>();
             foreach (MovieModel m in _movies)
             {
-                foreach (ShowtimeModel s in ramRepo.GetShowtimes(m.MovieId))
+                foreach (ShowtimeModel s in source.GetShowtimes(m.MovieId))
                 {
-                    int free = ramRepo.GetSeats(s.ShowtimeId).Count(x => x.Status == SeatStatus.Available);
+                    List<SeatModel> seats = source.GetSeats(s.ShowtimeId) ?? new List<SeatModel>();
+                    int free = seats.Count(x => x.Status == SeatStatus.Available);
+                    RoomModel matchedRoom = _rooms.FirstOrDefault(r => string.Equals(r.RoomName, s.RoomName, StringComparison.OrdinalIgnoreCase));
                     _allShowtimes.Add(new ShowtimeAdminModel
                     {
                         ShowtimeId = s.ShowtimeId,
                         MovieId = m.MovieId,
                         MovieTitle = m.Title,
+                        RoomId = matchedRoom != null ? matchedRoom.RoomId : 1,
                         RoomName = s.RoomName,
                         StartTime = s.StartTime,
                         TicketPrice = s.TicketPrice,
                         FreeSeats = free,
-                        BusySeats = 15 - free
+                        BusySeats = Math.Max(0, seats.Count - free)
                     });
                 }
             }

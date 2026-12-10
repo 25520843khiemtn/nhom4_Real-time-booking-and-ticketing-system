@@ -188,18 +188,19 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 using (Font subFont = new Font("Segoe UI", 9.5F, FontStyle.Regular))
                 using (Brush whiteBrush = new SolidBrush(Color.White))
                 using (Brush mutedBrush = new SolidBrush(Color.FromArgb(203, 213, 225)))
+                using (StringFormat center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 {
-                    StringFormat center = new StringFormat
-                    {
-                        Alignment = StringAlignment.Center,
-                        LineAlignment = StringAlignment.Center
-                    };
                     g.DrawString(title.ToUpperInvariant(), titleFont, whiteBrush, new RectangleF(16, 40, w - 32, h - 110), center);
                     g.DrawString(genre, subFont, mutedBrush, new RectangleF(16, h - 62, w - 32, 42), center);
                 }
             }
 
             return bmp;
+        }
+
+        public static bool IsComingSoonMovie(MovieModel movie)
+        {
+            return CinemaPricingCatalog.IsComingSoonMovie(movie);
         }
     }
 }

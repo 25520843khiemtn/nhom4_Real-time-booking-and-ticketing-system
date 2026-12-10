@@ -44,6 +44,7 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="CinemaPricingCatalog.cs" />
     <Compile Include="ProtocolModels.cs" />
     <Compile Include="QrCodeEncoder.cs" />
     <Compile Include="TlsValidationHelper.cs" />

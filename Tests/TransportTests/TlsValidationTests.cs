@@ -225,6 +225,27 @@ public class TlsValidationTests
         using var accepted = await serverHoldTask.WaitAsync(Loopback.Timeout);
     }
 
+    [Fact]
+    public void BackendNode_tracks_active_total_connections_and_probe_latency_safely()
+    {
+        var n1 = new BackendNode("Server-1", "127.0.0.1", 8001);
+        var n2 = new BackendNode("Server-2", "127.0.0.1", 8002) { IsAlive = false };
+
+        n1.IncrementConnections();
+        n1.IncrementConnections();
+        n1.DecrementConnections();
+        n1.RecordProbeLatency(14);
+        n2.RecordProbeLatency(-1);
+
+        Assert.Equal(1, n1.ActiveConnections);
+        Assert.Equal(2, n1.TotalHandledConnections);
+        Assert.Equal(14, n1.LastProbeMs);
+        Assert.Equal(-1, n2.LastProbeMs);
+
+        var lb = new TcpLoadBalancer(0, new List<BackendNode> { n1, n2 });
+        lb.PrintStatusDashboard();
+    }
+
     private static X509Certificate2 CreateSelfSignedCert(string subjectName)
     {
         using var rsa = RSA.Create(2048);
