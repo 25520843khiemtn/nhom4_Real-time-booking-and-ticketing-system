@@ -51,6 +51,8 @@ namespace TicketBooking.Server
         private Button _btnClusterMonitor;
         private Button _btnLobbyBoard;
         private Button _btnBroadcastAnnounce;
+        private ComboBox _cboBindIp;
+        private string _configuredBindIp = "0.0.0.0";
 
         private Timer _pulseTimer;
         private Timer _sparklineTimer;
@@ -289,28 +291,45 @@ namespace TicketBooking.Server
                 CornerRadius = 12
             };
 
-            // Styling các nhãn & textbox gốc của Designer
+            // Styling các nhãn & textbox gốc của Designer + ô chọn IPv4 lắng nghe (Bind / LAN)
             label1.Text = "SERVER ID";
             label2.Text = "PORT TCP";
             label3.Text = "CLUSTER PEERS (CSV)";
             label4.Text = "SQL CONNECTION STRING (ĐỂ TRỐNG = RAM MODE)";
 
+            Label lblBindIp = new Label { Text = "ĐỊA CHỈ IPv4 (BIND / LAN)" };
+
             StyleFieldLabel(label1, new Point(18, 12));
-            StyleFieldLabel(label2, new Point(186, 12));
-            StyleFieldLabel(label3, new Point(304, 12));
+            StyleFieldLabel(lblBindIp, new Point(132, 12));
+            StyleFieldLabel(label2, new Point(338, 12));
+            StyleFieldLabel(label3, new Point(430, 12));
             StyleFieldLabel(label4, new Point(18, 66));
 
             ServerTheme.StyleDarkTextBox(txtServerId);
             txtServerId.Location = new Point(18, 30);
-            txtServerId.Size = new Size(154, 26);
+            txtServerId.Size = new Size(104, 26);
+
+            _cboBindIp = new ComboBox
+            {
+                Location = new Point(132, 29),
+                Size = new Size(196, 26),
+                DropDownStyle = ComboBoxStyle.DropDown,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = ServerTheme.BgInput,
+                ForeColor = ServerTheme.TextPrimary,
+                Font = new Font("Consolas", 9.5F, FontStyle.Regular)
+            };
+            PopulateBindIpComboBox();
+            _cboBindIp.TextChanged += (s, e) => RefreshStaticIndicators();
+            _cboBindIp.SelectedIndexChanged += (s, e) => RefreshStaticIndicators();
 
             ServerTheme.StyleDarkTextBox(txtPort);
-            txtPort.Location = new Point(186, 30);
-            txtPort.Size = new Size(104, 26);
+            txtPort.Location = new Point(338, 30);
+            txtPort.Size = new Size(82, 26);
 
             ServerTheme.StyleDarkTextBox(txtPeers);
-            txtPeers.Location = new Point(304, 30);
-            txtPeers.Size = new Size(290, 26);
+            txtPeers.Location = new Point(430, 30);
+            txtPeers.Size = new Size(204, 26);
 
             ServerTheme.StyleDarkTextBox(txtSqlConn);
             txtSqlConn.Location = new Point(18, 84);
@@ -380,10 +399,12 @@ namespace TicketBooking.Server
             ServerTheme.StyleCyberButton(btnShowtimeAdmin, Color.FromArgb(79, 70, 229), Color.FromArgb(67, 56, 202));
 
             cardConfig.Controls.Add(label1);
+            cardConfig.Controls.Add(lblBindIp);
             cardConfig.Controls.Add(label2);
             cardConfig.Controls.Add(label3);
             cardConfig.Controls.Add(label4);
             cardConfig.Controls.Add(txtServerId);
+            cardConfig.Controls.Add(_cboBindIp);
             cardConfig.Controls.Add(txtPort);
             cardConfig.Controls.Add(txtPeers);
             cardConfig.Controls.Add(txtSqlConn);
@@ -645,7 +666,11 @@ namespace TicketBooking.Server
 
             if (_lblKpiNetValue != null)
             {
-                _lblKpiNetValue.Text = string.Format("TCP :{0}  |  QR :{1}", validPort ? port.ToString() : "----", qrPort);
+                string selectedIp = ExtractSelectedBindIp();
+                string displayIp = string.IsNullOrWhiteSpace(selectedIp) || selectedIp == "0.0.0.0"
+                    ? PaymentHttpServer.DetectBestLanIPv4()
+                    : selectedIp;
+                _lblKpiNetValue.Text = string.Format("{0}:{1} | QR:{2}", displayIp, validPort ? port.ToString() : "----", qrPort);
             }
 
             if (_lnkKpiQrUrl != null)
@@ -723,6 +748,8 @@ namespace TicketBooking.Server
                 string val;
                 if (settings.TryGetValue("DefaultServerId", out val) && !string.IsNullOrWhiteSpace(val))
                     txtServerId.Text = val.Trim();
+                if (settings.TryGetValue("DefaultBindIp", out val) && !string.IsNullOrWhiteSpace(val))
+                    _configuredBindIp = val.Trim();
                 if (settings.TryGetValue("DefaultPort", out val) && !string.IsNullOrWhiteSpace(val))
                     txtPort.Text = val.Trim();
                 if (settings.TryGetValue("DefaultPeers", out val) && !string.IsNullOrWhiteSpace(val))
@@ -765,6 +792,11 @@ namespace TicketBooking.Server
                         txtServerId.Text = nextVal.Trim();
                         i++;
                     }
+                    else if (string.Equals(arg, "--ip", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _configuredBindIp = nextVal.Trim();
+                        i++;
+                    }
                     else if (string.Equals(arg, "--port", StringComparison.OrdinalIgnoreCase))
                     {
                         txtPort.Text = nextVal.Trim();
@@ -787,9 +819,48 @@ namespace TicketBooking.Server
             }
         }
 
+        private void PopulateBindIpComboBox()
+        {
+            if (_cboBindIp == null) return;
+            _cboBindIp.Items.Clear();
+
+            List<string> entries = PaymentHttpServer.GetAvailableLocalIPv4Entries();
+            foreach (string item in entries)
+                _cboBindIp.Items.Add(item);
+
+            string target = string.IsNullOrWhiteSpace(_configuredBindIp) ? "0.0.0.0" : _configuredBindIp.Trim();
+            int matchIdx = -1;
+            for (int i = 0; i < _cboBindIp.Items.Count; i++)
+            {
+                string itemText = _cboBindIp.Items[i].ToString();
+                if (itemText.StartsWith(target + " ", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(itemText, target, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchIdx = i;
+                    break;
+                }
+            }
+
+            if (matchIdx >= 0)
+                _cboBindIp.SelectedIndex = matchIdx;
+            else
+                _cboBindIp.Text = target;
+        }
+
+        private string ExtractSelectedBindIp()
+        {
+            if (_cboBindIp == null || string.IsNullOrWhiteSpace(_cboBindIp.Text))
+                return "0.0.0.0";
+
+            string raw = _cboBindIp.Text.Trim();
+            int spaceIdx = raw.IndexOf(' ');
+            return spaceIdx > 0 ? raw.Substring(0, spaceIdx).Trim() : raw;
+        }
+
         private void SetConfigInputsEnabled(bool enabled)
         {
             txtServerId.ReadOnly = !enabled;
+            if (_cboBindIp != null) _cboBindIp.Enabled = enabled;
             txtPort.ReadOnly = !enabled;
             txtPeers.ReadOnly = !enabled;
             txtSqlConn.ReadOnly = !enabled;
@@ -797,6 +868,7 @@ namespace TicketBooking.Server
             Color bg = enabled ? ServerTheme.BgInput : Color.FromArgb(17, 24, 39);
             Color fg = enabled ? ServerTheme.TextPrimary : ServerTheme.TextSecondary;
             txtServerId.BackColor = bg; txtServerId.ForeColor = fg;
+            if (_cboBindIp != null) { _cboBindIp.BackColor = bg; _cboBindIp.ForeColor = fg; }
             txtPort.BackColor = bg; txtPort.ForeColor = fg;
             txtPeers.BackColor = bg; txtPeers.ForeColor = fg;
             txtSqlConn.BackColor = bg; txtSqlConn.ForeColor = fg;
@@ -811,13 +883,21 @@ namespace TicketBooking.Server
                 return;
             }
 
+            string bindIp = ExtractSelectedBindIp();
+            System.Net.IPAddress parsedIp;
+            if (bindIp != "0.0.0.0" && !System.Net.IPAddress.TryParse(bindIp, out parsedIp))
+            {
+                MessageBox.Show("Địa chỉ IPv4 lắng nghe không hợp lệ! Hãy chọn một IPv4 trong danh sách hoặc 0.0.0.0.", "Cảnh báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
             try
             {
                 string serverId = txtServerId.Text.Trim();
                 string peers = txtPeers.Text.Trim();
                 string sqlConn = txtSqlConn.Text.Trim();
 
-                _server.Start(serverId, "0.0.0.0", port, peers, sqlConn);
+                _server.Start(serverId, bindIp, port, peers, sqlConn);
 
                 _isRunning = true;
                 _startedAtUtc = DateTime.UtcNow;

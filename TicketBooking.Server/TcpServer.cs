@@ -64,6 +64,7 @@ namespace TicketBooking.Server
         private RegistrationOtpManager _registrationOtpManager;
         private MovieChatHub _movieChatHub;
         private string _serverId = "Server-1";
+        private string _listenIpAddress = "0.0.0.0";
         private int _listenPort;
         private bool _isSqlMode;
         private bool _isRunning;
@@ -87,6 +88,7 @@ namespace TicketBooking.Server
         private const int MaxPacketTraces = 100;
 
         public string ServerId { get { return _serverId; } }
+        public string ListenIpAddress { get { return _listenIpAddress; } }
         public int ListenPort { get { return _listenPort; } }
         public bool IsRunning { get { return _isRunning; } }
         public bool IsSqlMode { get { return _isSqlMode; } }
@@ -208,7 +210,7 @@ namespace TicketBooking.Server
                 (rawCode, staffName) => _bookingService != null ? _bookingService.CheckInTicket(rawCode, staffName) : null,
                 () => GetLobbyShowtimeBoard(),
                 staffCheckInPin);
-            _paymentHttpServer.Start(resolvedPaymentHttpPort, configuredPaymentBaseUrl);
+            _paymentHttpServer.Start(resolvedPaymentHttpPort, configuredPaymentBaseUrl, ipAddress);
 
             _emailSender = new EmailOtpService(WriteLog);
             _registrationOtpManager = new RegistrationOtpManager(_bookingService, _emailSender, WriteLog);
@@ -235,12 +237,14 @@ namespace TicketBooking.Server
             _cts = new CancellationTokenSource();
             _listener = new TcpListener(ip, port);
             _listener.Start();
+            _listenIpAddress = ip.ToString();
             _listenPort = port;
             _isSqlMode = !string.IsNullOrWhiteSpace(sqlConnectionString);
             _isRunning = true;
 
             string dbMode = !string.IsNullOrWhiteSpace(sqlConnectionString) ? "SQL Server (Shared DB)" : "In-Memory RAM";
-            WriteLog($"Node khởi động thành công tại {ip}:{port} | DB: {dbMode} | TLS Thumbprint: {_serverCertificate.Thumbprint} | Peers: {(peers.Length > 0 ? string.Join(", ", peers) : "None")}");
+            string clientConnectIp = ip.Equals(IPAddress.Any) ? PaymentHttpServer.DetectBestLanIPv4() : ip.ToString();
+            WriteLog($"Node khởi động thành công tại {ip}:{port} | IP LAN cho Client máy khác: {clientConnectIp}:{port} | DB: {dbMode} | TLS Thumbprint: {_serverCertificate.Thumbprint} | Peers: {(peers.Length > 0 ? string.Join(", ", peers) : "None")}");
 
             Task.Run(() => AcceptLoopAsync(_cts.Token));
             Task.Run(() => _bookingService.StartTimeoutWatcherAsync(_cts.Token));

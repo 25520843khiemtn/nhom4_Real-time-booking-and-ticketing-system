@@ -53,7 +53,31 @@ namespace TicketBooking.LoadBalancer
             _listener = new TcpListener(IPAddress.Any, _listenPort);
             _listener.Start();
 
-            Log($"Load Balancer đã khởi động tại cổng {_listenPort}.");
+            Log($"Load Balancer đã khởi động tại 0.0.0.0:{_listenPort} (lắng nghe mọi IPv4).");
+            try
+            {
+                List<string> lanIps = new List<string>();
+                foreach (System.Net.NetworkInformation.NetworkInterface ni in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up ||
+                        ni.NetworkInterfaceType == System.Net.NetworkInformation.NetworkInterfaceType.Loopback)
+                        continue;
+                    foreach (System.Net.NetworkInformation.UnicastIPAddressInformation addr in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (addr.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(addr.Address))
+                        {
+                            string ipStr = addr.Address.ToString();
+                            if (!ipStr.StartsWith("169.254.", StringComparison.Ordinal) && !lanIps.Contains(ipStr))
+                                lanIps.Add(ipStr);
+                        }
+                    }
+                }
+                if (lanIps.Count > 0)
+                {
+                    Log("Địa chỉ IPv4 LAN cho Client máy khác kết nối: " + string.Join(" | ", lanIps.Select(x => x + ":" + _listenPort)), ConsoleColor.Green);
+                }
+            }
+            catch { }
             Log("Danh sách Backend Server: " + string.Join(", ", _nodes.Select(n => n.ToString())));
 
             Task.Run(() => HealthCheckLoopAsync(_cts.Token));
