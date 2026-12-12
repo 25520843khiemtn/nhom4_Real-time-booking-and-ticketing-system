@@ -46,24 +46,43 @@ namespace TicketBooking.Server
             _staffCheckInPin = string.IsNullOrWhiteSpace(staffCheckInPin) ? null : staffCheckInPin.Trim();
         }
 
-        public void Start(int requestedPort, string configuredPublicBaseUrl = null)
+        public void Start(int requestedPort, string configuredPublicBaseUrl = null, string bindIpAddress = null)
         {
             _cts = new CancellationTokenSource();
 
+            IPAddress bindIp = IPAddress.Any;
+            string explicitNonLoopbackIp = null;
+            if (!string.IsNullOrWhiteSpace(bindIpAddress))
+            {
+                string trimmed = bindIpAddress.Trim();
+                IPAddress parsed;
+                if (trimmed != "0.0.0.0" && IPAddress.TryParse(trimmed, out parsed))
+                {
+                    bindIp = parsed;
+                    if (!IPAddress.IsLoopback(parsed))
+                        explicitNonLoopbackIp = parsed.ToString();
+                }
+            }
+
             try
             {
-                _listener = new TcpListener(IPAddress.Any, Math.Max(0, requestedPort));
+                _listener = new TcpListener(bindIp, Math.Max(0, requestedPort));
                 _listener.Start();
             }
             catch (SocketException) when (requestedPort > 0)
             {
                 // Nếu cổng chỉ định đang bận, tự động chọn cổng trống để không làm gián đoạn Server chính.
-                _listener = new TcpListener(IPAddress.Any, 0);
+                _listener = new TcpListener(bindIp, 0);
                 _listener.Start();
             }
 
             BoundPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
-            PublicBaseUrl = ResolvePublicBaseUrl(BoundPort, configuredPublicBaseUrl);
+            string effectiveBaseUrl = configuredPublicBaseUrl;
+            if (string.IsNullOrWhiteSpace(effectiveBaseUrl) && !string.IsNullOrWhiteSpace(explicitNonLoopbackIp))
+            {
+                effectiveBaseUrl = "http://" + explicitNonLoopbackIp + ":" + BoundPort;
+            }
+            PublicBaseUrl = ResolvePublicBaseUrl(BoundPort, effectiveBaseUrl);
 
             _log?.Invoke($"[PAYMENT_HTTP] Cổng QR: {PublicBaseUrl}/pay/<token> | Soát vé: {PublicBaseUrl}/checkin | TV Sảnh: {PublicBaseUrl}/board");
             Task.Run(() => AcceptLoopAsync(_cts.Token));
@@ -84,24 +103,21 @@ namespace TicketBooking.Server
             return $"http://{lanIp}:{port}";
         }
 
-        private static string DetectBestLanIPv4()
+        public static List<string> GetAvailableLocalIPv4Entries()
         {
+            List<string> results = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            results.Add("0.0.0.0 (Tất cả IPv4 — LAN + Localhost)");
+            seen.Add("0.0.0.0");
+
             try
             {
-                string fallback = null;
                 foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
                 {
                     if (ni.OperationalStatus != OperationalStatus.Up)
                         continue;
-                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
-                        ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel)
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback)
                         continue;
-
-                    string desc = ((ni.Name ?? "") + " " + (ni.Description ?? "")).ToLowerInvariant();
-                    bool isVirtual = desc.Contains("vethernet") || desc.Contains("wsl") ||
-                                     desc.Contains("hyper-v") || desc.Contains("virtual") ||
-                                     desc.Contains("vmware") || desc.Contains("docker") ||
-                                     desc.Contains("virtualbox");
 
                     foreach (UnicastIPAddressInformation addr in ni.GetIPProperties().UnicastAddresses)
                     {
@@ -114,20 +130,77 @@ namespace TicketBooking.Server
                         if (ip.StartsWith("169.254.", StringComparison.Ordinal))
                             continue;
 
-                        if (!isVirtual && (ip.StartsWith("192.168.", StringComparison.Ordinal) ||
-                                           ip.StartsWith("10.", StringComparison.Ordinal) ||
-                                           Is172Private(ip)))
+                        if (seen.Add(ip))
+                        {
+                            string ifaceName = string.IsNullOrWhiteSpace(ni.Name) ? "LAN" : ni.Name.Trim();
+                            results.Add(ip + " (" + ifaceName + ")");
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            if (seen.Add("127.0.0.1"))
+                results.Add("127.0.0.1 (Localhost)");
+
+            return results;
+        }
+
+        public static string DetectBestLanIPv4()
+        {
+            try
+            {
+                string vpnFallback = null;
+                string anyFallback = null;
+                foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up)
+                        continue;
+                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
+                        ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel)
+                        continue;
+
+                    string desc = ((ni.Name ?? "") + " " + (ni.Description ?? "")).ToLowerInvariant();
+                    bool isVirtualHypervisor = desc.Contains("vethernet") || desc.Contains("wsl") ||
+                                               desc.Contains("hyper-v") || desc.Contains("vmware") ||
+                                               desc.Contains("docker") || desc.Contains("virtualbox");
+
+                    foreach (UnicastIPAddressInformation addr in ni.GetIPProperties().UnicastAddresses)
+                    {
+                        if (addr.Address.AddressFamily != AddressFamily.InterNetwork)
+                            continue;
+                        if (IPAddress.IsLoopback(addr.Address))
+                            continue;
+
+                        string ip = addr.Address.ToString();
+                        if (ip.StartsWith("169.254.", StringComparison.Ordinal))
+                            continue;
+
+                        if (!isVirtualHypervisor && (ip.StartsWith("192.168.", StringComparison.Ordinal) ||
+                                                     ip.StartsWith("10.", StringComparison.Ordinal) ||
+                                                     Is172Private(ip)))
                         {
                             return ip;
                         }
 
-                        if (!isVirtual && fallback == null)
-                            fallback = ip;
+                        // Hỗ trợ các mạng LAN ảo phổ biến như Radmin VPN (26.*), Tailscale (100.*)
+                        if (!isVirtualHypervisor && (ip.StartsWith("26.", StringComparison.Ordinal) ||
+                                                     ip.StartsWith("100.", StringComparison.Ordinal)))
+                        {
+                            if (vpnFallback == null) vpnFallback = ip;
+                        }
+
+                        if (!isVirtualHypervisor && anyFallback == null)
+                            anyFallback = ip;
                     }
                 }
 
-                if (!string.IsNullOrWhiteSpace(fallback))
-                    return fallback;
+                if (!string.IsNullOrWhiteSpace(vpnFallback))
+                    return vpnFallback;
+                if (!string.IsNullOrWhiteSpace(anyFallback))
+                    return anyFallback;
             }
             catch
             {
