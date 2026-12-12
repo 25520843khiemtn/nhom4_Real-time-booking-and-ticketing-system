@@ -480,7 +480,27 @@ namespace TicketBooking.Server
                 username,
                 startTime);
 
-            byte[] qrPngBytes = QrCodeEncoder.EncodeToPngBytes(qrPayload, pixelsPerModule: 6, quietZoneModules: 4);
+            // Đảm bảo độ dài QR luôn nằm gọn trong dung lượng Version 10 (<= 213 byte UTF-8) ngay cả khi đặt rất nhiều ghế
+            if (Encoding.UTF8.GetByteCount(qrPayload) > 200)
+            {
+                qrPayload = string.Format(
+                    "TICKET|GD#{0}|SHOW#{1}|COUNT:{2}|TIME:{3:yyyy-MM-dd HH:mm}",
+                    transaction.TransactionId,
+                    transaction.ShowtimeId,
+                    seatIds.Count,
+                    startTime);
+            }
+
+            byte[] qrPngBytes;
+            try
+            {
+                qrPngBytes = QrCodeEncoder.EncodeToPngBytes(qrPayload, pixelsPerModule: 6, quietZoneModules: 4);
+            }
+            catch
+            {
+                qrPayload = "TICKET|GD#" + transaction.TransactionId;
+                qrPngBytes = QrCodeEncoder.EncodeToPngBytes(qrPayload, pixelsPerModule: 6, quietZoneModules: 4);
+            }
 
             return new TicketEmailModel
             {

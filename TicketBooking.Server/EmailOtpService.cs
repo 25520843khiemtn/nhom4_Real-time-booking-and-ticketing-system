@@ -130,12 +130,23 @@ namespace TicketBooking.Server
                 using (MailMessage mail = new MailMessage())
                 {
                     mail.From = new MailAddress(senderEmail, _fromName, Encoding.UTF8);
+                    mail.ReplyToList.Add(new MailAddress(senderEmail, _fromName, Encoding.UTF8));
                     mail.To.Add(new MailAddress(toEmail));
-                    mail.Subject = "[Rạp Chiếu Phim] Mã xác nhận đăng ký tài khoản: " + otpCode;
+                    mail.Subject = "Xác nhận đăng ký tài khoản - Mã OTP " + otpCode;
                     mail.SubjectEncoding = Encoding.UTF8;
                     mail.BodyEncoding = Encoding.UTF8;
-                    mail.IsBodyHtml = true;
-                    mail.Body = BuildHtmlBody(displayName, username, otpCode, expireMinutes);
+                    mail.Headers.Add("Auto-Submitted", "auto-generated");
+
+                    AlternateView plainView = AlternateView.CreateAlternateViewFromString(
+                        BuildRegistrationOtpPlainText(displayName, username, otpCode, expireMinutes),
+                        Encoding.UTF8,
+                        MediaTypeNames.Text.Plain);
+                    AlternateView htmlView = AlternateView.CreateAlternateViewFromString(
+                        BuildHtmlBody(displayName, username, otpCode, expireMinutes),
+                        Encoding.UTF8,
+                        MediaTypeNames.Text.Html);
+                    mail.AlternateViews.Add(plainView);
+                    mail.AlternateViews.Add(htmlView);
 
                     using (SmtpClient client = new SmtpClient(_smtpHost, _smtpPort))
                     {
@@ -218,12 +229,23 @@ namespace TicketBooking.Server
                 using (MailMessage mail = new MailMessage())
                 {
                     mail.From = new MailAddress(senderEmail, _fromName, Encoding.UTF8);
+                    mail.ReplyToList.Add(new MailAddress(senderEmail, _fromName, Encoding.UTF8));
                     mail.To.Add(new MailAddress(toEmail));
-                    mail.Subject = "[Rạp Chiếu Phim] Mã xác nhận đặt lại mật khẩu: " + otpCode;
+                    mail.Subject = "Đặt lại mật khẩu tài khoản - Mã xác nhận " + otpCode;
                     mail.SubjectEncoding = Encoding.UTF8;
                     mail.BodyEncoding = Encoding.UTF8;
-                    mail.IsBodyHtml = true;
-                    mail.Body = BuildResetPasswordHtmlBody(displayName, username, otpCode, expireMinutes);
+                    mail.Headers.Add("Auto-Submitted", "auto-generated");
+
+                    AlternateView plainView = AlternateView.CreateAlternateViewFromString(
+                        BuildResetPasswordPlainText(displayName, username, otpCode, expireMinutes),
+                        Encoding.UTF8,
+                        MediaTypeNames.Text.Plain);
+                    AlternateView htmlView = AlternateView.CreateAlternateViewFromString(
+                        BuildResetPasswordHtmlBody(displayName, username, otpCode, expireMinutes),
+                        Encoding.UTF8,
+                        MediaTypeNames.Text.Html);
+                    mail.AlternateViews.Add(plainView);
+                    mail.AlternateViews.Add(htmlView);
 
                     using (SmtpClient client = new SmtpClient(_smtpHost, _smtpPort))
                     {
@@ -289,19 +311,26 @@ namespace TicketBooking.Server
 
             try
             {
-                string html = BuildElectronicTicketHtmlBody(ticket);
+                // Content-ID duy nhất theo RFC 2392 để Gmail không xung đột cache/thread giữa nhiều vé khác nhau
+                string qrCid = string.Format("qr-gd{0}-{1}@ticketbooking.local",
+                    ticket.TransactionId,
+                    Guid.NewGuid().ToString("N").Substring(0, 8));
+                string html = BuildElectronicTicketHtmlBody(ticket, qrCid);
+                string plainText = BuildElectronicTicketPlainText(ticket);
+                string movieTitle = string.IsNullOrWhiteSpace(ticket.MovieTitle) ? "Đặt vé xem phim" : ticket.MovieTitle.Trim();
+
                 using (MailMessage mail = new MailMessage())
                 {
                     mail.From = new MailAddress(senderEmail, _fromName, Encoding.UTF8);
+                    mail.ReplyToList.Add(new MailAddress(senderEmail, _fromName, Encoding.UTF8));
                     mail.To.Add(new MailAddress(ticket.ToEmail));
-                    mail.Subject = string.Format("[Vé Điện Tử #{0}] {1} - Ghế {2}",
-                        ticket.TransactionId,
-                        string.IsNullOrWhiteSpace(ticket.MovieTitle) ? "Đặt vé xem phim" : ticket.MovieTitle,
-                        ticket.SeatIds != null && ticket.SeatIds.Count > 0 ? string.Join(", ", ticket.SeatIds) : "N/A");
+                    mail.Subject = string.Format("Xác nhận vé xem phim #GD{0} - {1}", ticket.TransactionId, movieTitle);
                     mail.SubjectEncoding = Encoding.UTF8;
                     mail.BodyEncoding = Encoding.UTF8;
-                    mail.IsBodyHtml = true;
+                    mail.Headers.Add("Auto-Submitted", "auto-generated");
 
+                    // Luôn kèm bản text/plain trước text/html (multipart/alternative chuẩn RFC 2046) để giảm điểm Spam tối đa
+                    AlternateView plainView = AlternateView.CreateAlternateViewFromString(plainText, Encoding.UTF8, MediaTypeNames.Text.Plain);
                     AlternateView htmlView = AlternateView.CreateAlternateViewFromString(html, Encoding.UTF8, MediaTypeNames.Text.Html);
 
                     MemoryStream inlineQrStream = null;
@@ -311,17 +340,24 @@ namespace TicketBooking.Server
                         if (ticket.QrPngBytes != null && ticket.QrPngBytes.Length > 0)
                         {
                             inlineQrStream = new MemoryStream(ticket.QrPngBytes);
-                            LinkedResource qrResource = new LinkedResource(inlineQrStream, "image/png");
-                            qrResource.ContentId = "ticket-qr";
+                            LinkedResource qrResource = new LinkedResource(inlineQrStream, new ContentType("image/png"));
+                            qrResource.ContentId = qrCid;
                             qrResource.TransferEncoding = TransferEncoding.Base64;
-                            qrResource.ContentType.Name = "Ve_GD" + ticket.TransactionId + "_QR.png";
+                            qrResource.ContentType.Name = "qr_inline_" + ticket.TransactionId + ".png";
                             htmlView.LinkedResources.Add(qrResource);
 
+                            // Tên file đính kèm tách biệt hoàn toàn với inline resource để Gmail không nhầm lẫn CID
+                            string attachmentFileName = "VeDienTu_GD" + ticket.TransactionId + ".png";
                             attachQrStream = new MemoryStream(ticket.QrPngBytes);
-                            Attachment qrAttachment = new Attachment(attachQrStream, "Ve_GD" + ticket.TransactionId + "_QR.png", "image/png");
+                            Attachment qrAttachment = new Attachment(attachQrStream, attachmentFileName, "image/png");
+                            qrAttachment.TransferEncoding = TransferEncoding.Base64;
+                            qrAttachment.ContentDisposition.Inline = false;
+                            qrAttachment.ContentDisposition.DispositionType = DispositionTypeNames.Attachment;
+                            qrAttachment.ContentDisposition.FileName = attachmentFileName;
                             mail.Attachments.Add(qrAttachment);
                         }
 
+                        mail.AlternateViews.Add(plainView);
                         mail.AlternateViews.Add(htmlView);
 
                         using (SmtpClient client = new SmtpClient(_smtpHost, _smtpPort))
@@ -372,7 +408,61 @@ namespace TicketBooking.Server
             return sb.ToString();
         }
 
-        private static string BuildElectronicTicketHtmlBody(TicketEmailModel ticket)
+        private static string BuildRegistrationOtpPlainText(string displayName, string username, string otpCode, int expireMinutes)
+        {
+            return string.Format(
+                "Xin chào {0},\r\n\r\n" +
+                "Bạn vừa yêu cầu đăng ký tài khoản {1} trên hệ thống Rạp Chiếu Phim Nhóm 4.\r\n" +
+                "Mã xác nhận (OTP) của bạn là: {2}\r\n" +
+                "Mã có hiệu lực trong {3} phút. Vui lòng không chia sẻ mã này cho bất kỳ ai.\r\n\r\n" +
+                "Nếu bạn không thực hiện yêu cầu này, hãy bỏ qua email này.\r\n" +
+                "Trân trọng,\r\nRạp Chiếu Phim Nhóm 4",
+                displayName, username, otpCode, expireMinutes);
+        }
+
+        private static string BuildResetPasswordPlainText(string displayName, string username, string otpCode, int expireMinutes)
+        {
+            return string.Format(
+                "Xin chào {0},\r\n\r\n" +
+                "Hệ thống nhận được yêu cầu đặt lại mật khẩu cho tài khoản {1}.\r\n" +
+                "Mã xác nhận đặt lại mật khẩu của bạn là: {2}\r\n" +
+                "Mã có hiệu lực trong {3} phút. Vui lòng không chia sẻ mã này cho bất kỳ ai.\r\n\r\n" +
+                "Nếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua email này.\r\n" +
+                "Trân trọng,\r\nRạp Chiếu Phim Nhóm 4",
+                displayName, username, otpCode, expireMinutes);
+        }
+
+        internal static string BuildElectronicTicketPlainText(TicketEmailModel ticket)
+        {
+            string customer = string.IsNullOrWhiteSpace(ticket.CustomerName) ? ticket.Username : ticket.CustomerName;
+            string movie = string.IsNullOrWhiteSpace(ticket.MovieTitle) ? "Suất chiếu rạp" : ticket.MovieTitle;
+            string room = string.IsNullOrWhiteSpace(ticket.RoomName) ? "Phòng chiếu" : ticket.RoomName;
+            string seats = ticket.SeatIds != null && ticket.SeatIds.Count > 0
+                ? string.Join(", ", ticket.SeatIds.Select(TicketBooking.Shared.CinemaPricingCatalog.FormatSeatWithTier))
+                : "N/A";
+
+            StringBuilder sb = new StringBuilder();
+            sb.AppendFormat("Xin chào {0},\r\n\r\n", customer);
+            sb.AppendLine("Cảm ơn bạn đã đặt vé thành công tại Rạp Chiếu Phim Nhóm 4.");
+            sb.AppendLine("Thông tin vé điện tử của bạn:");
+            sb.AppendFormat("- Mã giao dịch: #GD{0}\r\n", ticket.TransactionId);
+            sb.AppendFormat("- Phim: {0}\r\n", movie);
+            sb.AppendFormat("- Phòng chiếu: {0}\r\n", room);
+            sb.AppendFormat("- Suất chiếu: {0:HH:mm - dd/MM/yyyy}\r\n", ticket.StartTime);
+            sb.AppendFormat("- Ghế đã chọn: {0}\r\n", seats);
+            if (!string.IsNullOrWhiteSpace(ticket.ComboSummary))
+                sb.AppendFormat("- Combo bắp nước: {0} (+{1:N0} VNĐ)\r\n", ticket.ComboSummary, ticket.ComboTotal);
+            if (!string.IsNullOrWhiteSpace(ticket.VoucherCode) && ticket.DiscountAmount > 0)
+                sb.AppendFormat("- Mã giảm giá ({0}): -{1:N0} VNĐ\r\n", ticket.VoucherCode, ticket.DiscountAmount);
+            sb.AppendFormat("- Tổng thanh toán: {0:N0} VNĐ\r\n", ticket.TotalPrice);
+            sb.AppendFormat("- Thời gian mua: {0:HH:mm:ss dd/MM/yyyy}\r\n", ticket.BuyTime);
+            sb.AppendFormat("- Mã kiểm tra QR: {0}\r\n\r\n", ticket.QrPayload ?? ("GD#" + ticket.TransactionId));
+            sb.AppendLine("Vui lòng xuất trình ảnh mã QR đính kèm trong email này tại quầy soát vé trước giờ chiếu 15 phút.");
+            sb.AppendLine("Chúc bạn có những giây phút xem phim vui vẻ!");
+            return sb.ToString();
+        }
+
+        internal static string BuildElectronicTicketHtmlBody(TicketEmailModel ticket, string qrContentId = "ticket-qr")
         {
             string safeCustomer = EscapeHtml(string.IsNullOrWhiteSpace(ticket.CustomerName) ? ticket.Username : ticket.CustomerName);
             string safeMovie = EscapeHtml(string.IsNullOrWhiteSpace(ticket.MovieTitle) ? "Suất chiếu rạp" : ticket.MovieTitle);
@@ -381,38 +471,39 @@ namespace TicketBooking.Server
                 ? string.Join(", ", ticket.SeatIds.Select(TicketBooking.Shared.CinemaPricingCatalog.FormatSeatWithTier))
                 : "N/A");
             string safeQrText = EscapeHtml(ticket.QrPayload ?? ("GD#" + ticket.TransactionId));
+            string safeQrCid = EscapeHtml(string.IsNullOrWhiteSpace(qrContentId) ? "ticket-qr" : qrContentId);
             string showTimeText = ticket.StartTime.ToString("HH:mm - dd/MM/yyyy");
             string buyTimeText = ticket.BuyTime.ToString("HH:mm:ss dd/MM/yyyy");
             string priceText = string.Format("{0:N0} VNĐ", ticket.TotalPrice);
 
             StringBuilder sb = new StringBuilder();
-            sb.Append("<!DOCTYPE html><html lang='vi'><body style='margin:0;padding:24px;background:#0f172a;font-family:Segoe UI,Arial,sans-serif;color:#1e293b;'>");
-            sb.Append("<div style='max-width:560px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 12px 32px rgba(0,0,0,0.35);'>");
+            sb.Append("<!DOCTYPE html><html lang='vi'><body style='margin:0;padding:24px;background:#f1f5f9;font-family:Segoe UI,Arial,sans-serif;color:#1e293b;'>");
+            sb.Append("<div style='max-width:560px;margin:0 auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e2e8f0;'>");
 
-            // Header rạp chiếu phim
-            sb.Append("<div style='background:linear-gradient(135deg,#b91c1c,#dc2626);padding:22px 26px;color:#ffffff;'>");
-            sb.Append("<div style='font-size:11px;letter-spacing:2px;text-transform:uppercase;opacity:0.9;'>E-TICKET • RẠP CHIẾU PHIM NHÓM 4</div>");
-            sb.AppendFormat("<h2 style='margin:6px 0 0 0;font-size:22px;line-height:1.3;'>{0}</h2>", safeMovie);
+            // Header giao dịch thanh lịch (tránh màu đỏ gắt / gradient kiểu quảng cáo để hạn chế Spam filter)
+            sb.Append("<div style='background:#1e293b;padding:22px 26px;color:#ffffff;'>");
+            sb.Append("<div style='font-size:12px;letter-spacing:1px;color:#94a3b8;'>Vé điện tử • Rạp Chiếu Phim Nhóm 4</div>");
+            sb.AppendFormat("<h2 style='margin:6px 0 0 0;font-size:21px;line-height:1.35;color:#ffffff;'>{0}</h2>", safeMovie);
             sb.Append("</div>");
 
             // Thông tin vé
             sb.Append("<div style='padding:24px 26px 18px 26px;'>");
-            sb.AppendFormat("<p style='margin-top:0;'>Xin chào <strong>{0}</strong>, cảm ơn bạn đã đặt vé thành công! Vui lòng xuất trình mã QR bên dưới tại quầy soát vé trước giờ chiếu 15 phút.</p>", safeCustomer);
+            sb.AppendFormat("<p style='margin-top:0;line-height:1.5;'>Xin chào <strong>{0}</strong>, đơn đặt vé của bạn đã được xác nhận thành công. Vui lòng xuất trình mã QR bên dưới tại quầy soát vé trước giờ chiếu 15 phút.</p>", safeCustomer);
 
             sb.Append("<table style='width:100%;border-collapse:collapse;font-size:14px;margin-top:14px;'>");
             sb.AppendFormat("<tr><td style='padding:8px 0;color:#64748b;width:42%;border-bottom:1px solid #f1f5f9;'>Mã giao dịch</td><td style='padding:8px 0;font-weight:700;color:#0f172a;border-bottom:1px solid #f1f5f9;'>#GD{0}</td></tr>", ticket.TransactionId);
             sb.AppendFormat("<tr><td style='padding:8px 0;color:#64748b;border-bottom:1px solid #f1f5f9;'>Phòng chiếu</td><td style='padding:8px 0;font-weight:700;color:#0f172a;border-bottom:1px solid #f1f5f9;'>{0}</td></tr>", safeRoom);
             sb.AppendFormat("<tr><td style='padding:8px 0;color:#64748b;border-bottom:1px solid #f1f5f9;'>Suất chiếu</td><td style='padding:8px 0;font-weight:700;color:#0f172a;border-bottom:1px solid #f1f5f9;'>{0}</td></tr>", showTimeText);
-            sb.AppendFormat("<tr><td style='padding:8px 0;color:#64748b;border-bottom:1px solid #f1f5f9;'>Ghế đã chọn</td><td style='padding:8px 0;font-weight:700;color:#dc2626;font-size:16px;border-bottom:1px solid #f1f5f9;'>{0}</td></tr>", safeSeats);
+            sb.AppendFormat("<tr><td style='padding:8px 0;color:#64748b;border-bottom:1px solid #f1f5f9;'>Ghế đã chọn</td><td style='padding:8px 0;font-weight:700;color:#1d4ed8;font-size:15px;border-bottom:1px solid #f1f5f9;'>{0}</td></tr>", safeSeats);
             if (!string.IsNullOrWhiteSpace(ticket.ComboSummary))
             {
                 sb.AppendFormat("<tr><td style='padding:8px 0;color:#64748b;border-bottom:1px solid #f1f5f9;'>Combo bắp nước</td><td style='padding:8px 0;font-weight:600;color:#0284c7;border-bottom:1px solid #f1f5f9;'>{0} (+{1:N0} đ)</td></tr>", EscapeHtml(ticket.ComboSummary), ticket.ComboTotal);
             }
             if (!string.IsNullOrWhiteSpace(ticket.VoucherCode) && ticket.DiscountAmount > 0)
             {
-                sb.AppendFormat("<tr><td style='padding:8px 0;color:#64748b;border-bottom:1px solid #f1f5f9;'>Mã giảm giá ({0})</td><td style='padding:8px 0;font-weight:600;color:#16a34a;border-bottom:1px solid #f1f5f9;'>-{1:N0} VNĐ</td></tr>", EscapeHtml(ticket.VoucherCode), ticket.DiscountAmount);
+                sb.AppendFormat("<tr><td style='padding:8px 0;color:#64748b;border-bottom:1px solid #f1f5f9;'>Mã giảm giá ({0})</td><td style='padding:8px 0;font-weight:600;color:#15803d;border-bottom:1px solid #f1f5f9;'>-{1:N0} VNĐ</td></tr>", EscapeHtml(ticket.VoucherCode), ticket.DiscountAmount);
             }
-            sb.AppendFormat("<tr><td style='padding:8px 0;color:#64748b;border-bottom:1px solid #f1f5f9;'>Tổng thanh toán</td><td style='padding:8px 0;font-weight:700;color:#16a34a;font-size:16px;border-bottom:1px solid #f1f5f9;'>{0}</td></tr>", priceText);
+            sb.AppendFormat("<tr><td style='padding:8px 0;color:#64748b;border-bottom:1px solid #f1f5f9;'>Tổng thanh toán</td><td style='padding:8px 0;font-weight:700;color:#15803d;font-size:15px;border-bottom:1px solid #f1f5f9;'>{0}</td></tr>", priceText);
             sb.AppendFormat("<tr><td style='padding:8px 0;color:#64748b;'>Thời gian mua</td><td style='padding:8px 0;color:#334155;'>{0}</td></tr>", buyTimeText);
             sb.Append("</table>");
             sb.Append("</div>");
@@ -420,17 +511,18 @@ namespace TicketBooking.Server
             // Đường cắt cuống vé + Mã QR check-in
             sb.Append("<div style='border-top:2px dashed #cbd5e1;margin:0 24px;'></div>");
             sb.Append("<div style='padding:22px 26px 26px 26px;text-align:center;background:#f8fafc;'>");
-            sb.Append("<div style='font-size:12px;font-weight:700;color:#475569;letter-spacing:1px;text-transform:uppercase;margin-bottom:12px;'>MÃ QR CHECK-IN VÀO RẠP</div>");
+            sb.Append("<div style='font-size:13px;font-weight:700;color:#334155;margin-bottom:12px;'>Mã QR Check-in vào rạp</div>");
 
             if (ticket.QrPngBytes != null && ticket.QrPngBytes.Length > 0)
             {
-                sb.Append("<div style='display:inline-block;padding:12px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;'>");
-                sb.Append("<img src='cid:ticket-qr' alt='QR Check-in Vé' width='200' height='200' style='display:block;width:200px;height:200px;' />");
+                sb.Append("<div style='display:inline-block;padding:12px;background:#ffffff;border:1px solid #cbd5e1;border-radius:10px;'>");
+                sb.AppendFormat("<img src='cid:{0}' alt='Mã QR Check-in vé #GD{1}' width='210' height='210' style='display:block;width:210px;height:210px;border:0;outline:none;text-decoration:none;' />", safeQrCid, ticket.TransactionId);
                 sb.Append("</div>");
+                sb.AppendFormat("<div style='margin-top:8px;font-size:11px;color:#64748b;'>Nếu hộp thư đang tạm ẩn ảnh, vui lòng chọn \"Hiển thị hình ảnh\" hoặc mở file <strong>VeDienTu_GD{0}.png</strong> đính kèm bên dưới.</div>", ticket.TransactionId);
             }
 
-            sb.AppendFormat("<div style='margin-top:10px;font-family:Consolas,monospace;font-size:11px;color:#64748b;word-break:break-all;'>{0}</div>", safeQrText);
-            sb.Append("<div style='margin-top:12px;font-size:12px;color:#94a3b8;'>Chúc bạn có những giây phút xem phim tuyệt vời!</div>");
+            sb.AppendFormat("<div style='margin-top:10px;font-family:Consolas,monospace;font-size:11px;color:#475569;word-break:break-all;'>{0}</div>", safeQrText);
+            sb.Append("<div style='margin-top:12px;font-size:12px;color:#64748b;'>Chúc bạn có những giây phút xem phim vui vẻ cùng Rạp Chiếu Phim Nhóm 4!</div>");
             sb.Append("</div>");
 
             sb.Append("</div></body></html>");

@@ -14,6 +14,66 @@ using TicketBooking.Shared;
 
 namespace TicketBooking.LoadBalancer
 {
+    /// <summary>
+    /// Cấu hình cơ chế Self-Healing: tự động sinh Server dự phòng (Server-3, Server-4...) khi toàn bộ cụm Server sập.
+    /// </summary>
+    public class AutoSpawnOptions
+    {
+        public bool Enabled { get; set; }
+        public string ServerExePath { get; set; }
+        public string BindIp { get; set; } = "0.0.0.0";
+        public string NodeConnectHost { get; set; } = "127.0.0.1";
+        public int BasePort { get; set; } = 8003;
+        /// <summary>
+        /// Số Server tự sinh tối đa trong một phiên chạy LoadBalancer (<= 0 nghĩa là không giới hạn).
+        /// </summary>
+        public int MaxAutoSpawnedServers { get; set; } = 10;
+        /// <summary>
+        /// Circuit Breaker: tự tạm ngắt nếu số lần khởi chạy thất bại liên tiếp đạt ngưỡng này.
+        /// </summary>
+        public int MaxConsecutiveFailures { get; set; } = 3;
+        public int CooldownSeconds { get; set; } = 5;
+        public int StartupTimeoutMs { get; set; } = 10000;
+        /// <summary>
+        /// Hook tùy chọn cho Unit Test giả lập việc khởi chạy tiến trình Server mới mà không mở cửa sổ thật.
+        /// Tham số: (BackendNode dự phòng, chuỗi CLI arguments) -> trả về true nếu đã khởi chạy thành công.
+        /// </summary>
+        public Func<BackendNode, string, bool> CustomProcessLauncher { get; set; }
+
+        public static string ResolveServerExePath(string configuredPath)
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(configuredPath))
+                {
+                    string trimmed = configuredPath.Trim().Trim('"');
+                    if (File.Exists(trimmed))
+                        return Path.GetFullPath(trimmed);
+
+                    string relativePath = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, trimmed));
+                    if (File.Exists(relativePath))
+                        return relativePath;
+                }
+
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string[] candidates =
+                {
+                    Path.Combine(baseDir, "TicketBooking.Server.exe"),
+                    Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "TicketBooking.Server", "bin", "Debug", "TicketBooking.Server.exe")),
+                    Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "TicketBooking.Server", "bin", "Release", "TicketBooking.Server.exe")),
+                    Path.GetFullPath(Path.Combine(baseDir, "..", "..", "TicketBooking.Server", "bin", "Debug", "TicketBooking.Server.exe")),
+                    Path.GetFullPath(Path.Combine(baseDir, "..", "..", "TicketBooking.Server", "bin", "Release", "TicketBooking.Server.exe"))
+                };
+
+                return candidates.FirstOrDefault(File.Exists);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
     public class TcpLoadBalancer
     {
         private readonly int _listenPort;
@@ -23,11 +83,27 @@ namespace TicketBooking.LoadBalancer
         private readonly TlsValidationMode _tlsValidationMode;
         private readonly List<string> _allowedNodeThumbprints;
         private readonly string _tlsTargetHost;
+        private readonly AutoSpawnOptions _autoSpawn;
         private readonly object _selectLock = new object();
         private readonly object _consoleLock = new object();
+        private readonly SemaphoreSlim _autoSpawnSemaphore = new SemaphoreSlim(1, 1);
         private int _roundRobinIndex = 0;
+        private volatile bool _everHadOnlineNode;
+        private int _autoSpawnedCount;
+        private int _consecutiveSpawnFailures;
+        private DateTime _lastAutoSpawnUtc = DateTime.MinValue;
         private TcpListener _listener;
         private CancellationTokenSource _cts;
+
+        public int AutoSpawnedCount
+        {
+            get { return Volatile.Read(ref _autoSpawnedCount); }
+        }
+
+        public int ConsecutiveSpawnFailures
+        {
+            get { return Volatile.Read(ref _consecutiveSpawnFailures); }
+        }
 
         public TcpLoadBalancer(
             int listenPort,
@@ -36,7 +112,8 @@ namespace TicketBooking.LoadBalancer
             bool useTlsPingProbe = false,
             TlsValidationMode tlsValidationMode = TlsValidationMode.AnyCertificate,
             string allowedNodeThumbprintsCsv = null,
-            string tlsTargetHost = "localhost")
+            string tlsTargetHost = "localhost",
+            AutoSpawnOptions autoSpawnOptions = null)
         {
             _listenPort = listenPort;
             _nodes = backendNodes ?? new List<BackendNode>();
@@ -45,6 +122,15 @@ namespace TicketBooking.LoadBalancer
             _tlsValidationMode = tlsValidationMode;
             _allowedNodeThumbprints = TlsValidationHelper.ParseThumbprints(allowedNodeThumbprintsCsv);
             _tlsTargetHost = string.IsNullOrWhiteSpace(tlsTargetHost) ? null : tlsTargetHost.Trim();
+            _autoSpawn = autoSpawnOptions;
+        }
+
+        public List<BackendNode> GetNodesSnapshot()
+        {
+            lock (_selectLock)
+            {
+                return new List<BackendNode>(_nodes);
+            }
         }
 
         public void Start()
@@ -78,7 +164,17 @@ namespace TicketBooking.LoadBalancer
                 }
             }
             catch { }
-            Log("Danh sách Backend Server: " + string.Join(", ", _nodes.Select(n => n.ToString())));
+            List<BackendNode> initialNodes = GetNodesSnapshot();
+            Log("Danh sách Backend Server: " + string.Join(", ", initialNodes.Select(n => n.ToString())));
+            if (_autoSpawn != null && _autoSpawn.Enabled)
+            {
+                string resolvedExe = AutoSpawnOptions.ResolveServerExePath(_autoSpawn.ServerExePath);
+                string limitText = _autoSpawn.MaxAutoSpawnedServers > 0
+                    ? _autoSpawn.MaxAutoSpawnedServers.ToString()
+                    : "Không giới hạn";
+                Log($"Chế độ Self-Healing (Auto-Spawn): BẬT | Cổng dự phòng từ {_autoSpawn.BasePort} | Giới hạn: {limitText} | Exe: {(string.IsNullOrWhiteSpace(resolvedExe) ? "CHƯA TÌM THẤY" : resolvedExe)}",
+                    string.IsNullOrWhiteSpace(resolvedExe) ? ConsoleColor.Yellow : ConsoleColor.Green);
+            }
 
             Task.Run(() => HealthCheckLoopAsync(_cts.Token));
             Task.Run(() => AcceptLoopAsync(_cts.Token));
@@ -135,13 +231,28 @@ namespace TicketBooking.LoadBalancer
 
             try
             {
-                // Thử kết nối tới Server sống, nếu lỗi thì tự động Failover sang Server kế tiếp
-                int attempts = _nodes.Count;
+                // Thử kết nối tới Server sống, nếu lỗi thì tự động Failover sang Server kế tiếp.
+                // Nếu toàn bộ cụm Server đều sập -> kích hoạt Self-Healing tự sinh Server dự phòng ngay lập tức.
+                int attempts = Math.Max(1, GetNodesSnapshot().Count);
+                bool triedAutoSpawn = false;
                 while (attempts > 0)
                 {
                     selectedNode = SelectAndReserveNextNode();
                     if (selectedNode == null)
                     {
+                        if (!triedAutoSpawn && _autoSpawn != null && _autoSpawn.Enabled)
+                        {
+                            triedAutoSpawn = true;
+                            BackendNode spawnedNode = await TryAutoSpawnBackupServerAsync(
+                                $"Client {clientEp} kết nối nhưng toàn bộ Backend Server đều OFFLINE",
+                                token);
+                            if (spawnedNode != null)
+                            {
+                                attempts = Math.Max(attempts, 1);
+                                continue;
+                            }
+                        }
+
                         Log($"[FAIL] Client {clientEp} không thể kết nối: Không có Backend Server nào hoạt động.");
                         return;
                     }
@@ -169,6 +280,19 @@ namespace TicketBooking.LoadBalancer
                         Log($"[FAILOVER] {selectedNode} không phản hồi -> Đánh dấu OFFLINE và thử Server khác.", ConsoleColor.Red);
                         PrintStatusDashboard();
                         attempts--;
+
+                        // Nếu đây là nỗ lực cuối mà vẫn không còn node sống nào -> thử Self-Healing sinh Server mới
+                        if (attempts == 0 && !triedAutoSpawn && _autoSpawn != null && _autoSpawn.Enabled && !HasAnyAliveNode())
+                        {
+                            triedAutoSpawn = true;
+                            BackendNode spawnedNode = await TryAutoSpawnBackupServerAsync(
+                                $"Toàn bộ cụm Server vừa sập khi Client {clientEp} failover",
+                                token);
+                            if (spawnedNode != null)
+                            {
+                                attempts = 1;
+                            }
+                        }
                     }
                 }
 
@@ -238,10 +362,11 @@ namespace TicketBooking.LoadBalancer
             {
                 try
                 {
-                    if (_nodes.Count > 0)
+                    List<BackendNode> snapshot = GetNodesSnapshot();
+                    if (snapshot.Count > 0)
                     {
                         int changedCount = 0;
-                        Task[] checks = _nodes.Select(async node =>
+                        Task[] checks = snapshot.Select(async node =>
                         {
                             bool currentlyAlive = await CheckNodeAliveAsync(node);
                             if (currentlyAlive != node.IsAlive)
@@ -254,10 +379,25 @@ namespace TicketBooking.LoadBalancer
                         }).ToArray();
 
                         await Task.WhenAll(checks);
+
+                        bool anyAlive = snapshot.Any(n => n.IsAlive);
+                        if (anyAlive)
+                        {
+                            _everHadOnlineNode = true;
+                        }
+
                         if (firstRound || Volatile.Read(ref changedCount) > 0)
                         {
                             firstRound = false;
                             PrintStatusDashboard();
+                        }
+
+                        // Chỉ tự động sinh Server dự phòng khi cụm ĐÃ từng chạy và nay sập toàn bộ về 0 ONLINE
+                        if (!anyAlive && _everHadOnlineNode && _autoSpawn != null && _autoSpawn.Enabled)
+                        {
+                            await TryAutoSpawnBackupServerAsync(
+                                "HealthCheck phát hiện 0 Server hoạt động (toàn bộ cụm Server đã sập)",
+                                token);
                         }
                     }
                 }
@@ -268,6 +408,274 @@ namespace TicketBooking.LoadBalancer
 
                 try { await Task.Delay(_healthCheckIntervalMs, token); }
                 catch (TaskCanceledException) { break; }
+            }
+        }
+
+        private bool HasAnyAliveNode()
+        {
+            lock (_selectLock)
+            {
+                return _nodes.Any(n => n.IsAlive);
+            }
+        }
+
+        /// <summary>
+        /// Cho phép quản trị viên bấm phím tắt [H] trên console LoadBalancer để kích hoạt sinh nóng thêm 1 Server dự phòng.
+        /// </summary>
+        public Task<BackendNode> TriggerManualBackupSpawnAsync()
+        {
+            CancellationToken token = _cts != null ? _cts.Token : CancellationToken.None;
+            return TryAutoSpawnBackupServerAsync("Quản trị viên kích hoạt thủ công (Scale-Out)", token, forceManual: true);
+        }
+
+        /// <summary>
+        /// Cơ chế Self-Healing tự động khởi chạy 1 Server dự phòng mới (Server-3, Server-4...) khi toàn cụm sập.
+        /// Bảo vệ bằng SemaphoreSlim + Cooldown + MaxAutoSpawnedServers + Circuit Breaker để chống fork-bomb.
+        /// </summary>
+        public async Task<BackendNode> TryAutoSpawnBackupServerAsync(string reason, CancellationToken token, bool forceManual = false)
+        {
+            if (_autoSpawn == null || (!_autoSpawn.Enabled && !forceManual))
+                return null;
+
+            bool lockTaken = false;
+            try
+            {
+                await _autoSpawnSemaphore.WaitAsync(token);
+                lockTaken = true;
+
+                // Kiểm tra lại bên trong khóa: nếu luồng khác vừa kịp bật Server hoặc có Server cũ sống lại thì dùng luôn
+                if (!forceManual)
+                {
+                    BackendNode alreadyAlive = GetNodesSnapshot().FirstOrDefault(n => n.IsAlive);
+                    if (alreadyAlive != null)
+                        return alreadyAlive;
+
+                    if (_autoSpawn.MaxAutoSpawnedServers > 0 && _autoSpawnedCount >= _autoSpawn.MaxAutoSpawnedServers)
+                    {
+                        Log($"[AUTO-HEAL] Đã đạt giới hạn tối đa {_autoSpawn.MaxAutoSpawnedServers} Server dự phòng trong phiên này. Bấm [H] nếu muốn kích hoạt tay hoặc tăng MaxAutoSpawnedServers trong App.config.", ConsoleColor.Yellow);
+                        return null;
+                    }
+
+                    if (_autoSpawn.MaxConsecutiveFailures > 0 && _consecutiveSpawnFailures >= _autoSpawn.MaxConsecutiveFailures)
+                    {
+                        Log($"[AUTO-HEAL CIRCUIT BREAKER] Đã tạm ngắt tự động sinh Server sau {_consecutiveSpawnFailures} lần khởi chạy thất bại liên tiếp để tránh treo máy. Bấm [H] để thử lại thủ công.", ConsoleColor.Red);
+                        return null;
+                    }
+
+                    if (_autoSpawn.CooldownSeconds > 0 && _lastAutoSpawnUtc != DateTime.MinValue)
+                    {
+                        double elapsedSec = (DateTime.UtcNow - _lastAutoSpawnUtc).TotalSeconds;
+                        if (elapsedSec < _autoSpawn.CooldownSeconds)
+                        {
+                            int waitMs = Math.Min(5000, Math.Max(200, (int)Math.Ceiling((_autoSpawn.CooldownSeconds - elapsedSec) * 1000)));
+                            try { await Task.Delay(waitMs, token); }
+                            catch (OperationCanceledException) { return null; }
+
+                            BackendNode recoveredDuringWait = GetNodesSnapshot().FirstOrDefault(n => n.IsAlive);
+                            if (recoveredDuringWait != null)
+                                return recoveredDuringWait;
+                        }
+                    }
+                }
+
+                string exePath = null;
+                if (_autoSpawn.CustomProcessLauncher == null)
+                {
+                    exePath = AutoSpawnOptions.ResolveServerExePath(_autoSpawn.ServerExePath);
+                    if (string.IsNullOrWhiteSpace(exePath))
+                    {
+                        Interlocked.Increment(ref _consecutiveSpawnFailures);
+                        Log("[AUTO-HEAL ERR] Không tìm thấy file TicketBooking.Server.exe để tự khởi chạy. Hãy kiểm tra khóa ServerExePath trong App.config hoặc biên dịch dự án Server.", ConsoleColor.Red);
+                        return null;
+                    }
+                }
+
+                List<BackendNode> existingNodes = GetNodesSnapshot();
+                string nextServerName = ComputeNextBackupServerName(existingNodes);
+                int nextPort = FindNextAvailablePort(existingNodes, _autoSpawn.BasePort);
+                if (nextPort <= 0)
+                {
+                    Interlocked.Increment(ref _consecutiveSpawnFailures);
+                    Log("[AUTO-HEAL ERR] Không tìm được cổng TCP trống để khởi chạy Server dự phòng.", ConsoleColor.Red);
+                    return null;
+                }
+
+                string connectHost = string.IsNullOrWhiteSpace(_autoSpawn.NodeConnectHost) ? "127.0.0.1" : _autoSpawn.NodeConnectHost.Trim();
+                string bindIp = string.IsNullOrWhiteSpace(_autoSpawn.BindIp) ? "0.0.0.0" : _autoSpawn.BindIp.Trim();
+                string peersCsv = string.Join(",", existingNodes.Select(n => n.Host + ":" + n.Port));
+                string cliArgs = string.Format("--id \"{0}\" --ip \"{1}\" --port {2} --peers \"{3}\" --autostart",
+                    nextServerName,
+                    bindIp,
+                    nextPort,
+                    peersCsv);
+
+                BackendNode candidate = new BackendNode(nextServerName, connectHost, nextPort);
+                _lastAutoSpawnUtc = DateTime.UtcNow;
+
+                Log($"[AUTO-HEAL] {reason} -> Đang tự động sinh {nextServerName} tại cổng {nextPort} (Bind {bindIp})...", ConsoleColor.Magenta);
+
+                bool launched;
+                if (_autoSpawn.CustomProcessLauncher != null)
+                {
+                    launched = _autoSpawn.CustomProcessLauncher(candidate, cliArgs);
+                }
+                else
+                {
+                    launched = LaunchServerProcess(exePath, cliArgs);
+                }
+
+                if (!launched)
+                {
+                    Interlocked.Increment(ref _consecutiveSpawnFailures);
+                    Log($"[AUTO-HEAL ERR] Không thể khởi chạy tiến trình {nextServerName} ({connectHost}:{nextPort}).", ConsoleColor.Red);
+                    return null;
+                }
+
+                // Đăng ký ngay node mới vào danh sách quản lý để theo dõi tập trung và tránh cấp trùng cổng
+                lock (_selectLock)
+                {
+                    if (!_nodes.Any(n => n.Port == candidate.Port && string.Equals(n.Host, candidate.Host, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        _nodes.Add(candidate);
+                    }
+                }
+
+                // Chờ Server mới khởi động và phản hồi probe (tối đa StartupTimeoutMs, mặc định 10 giây)
+                int timeoutMs = Math.Max(1500, _autoSpawn.StartupTimeoutMs);
+                Stopwatch sw = Stopwatch.StartNew();
+                bool ready = false;
+                while (sw.ElapsedMilliseconds < timeoutMs && !token.IsCancellationRequested)
+                {
+                    if (await CheckNodeAliveAsync(candidate))
+                    {
+                        ready = true;
+                        break;
+                    }
+
+                    try { await Task.Delay(350, token); }
+                    catch (OperationCanceledException) { break; }
+                }
+
+                if (ready)
+                {
+                    candidate.IsAlive = true;
+                    _everHadOnlineNode = true;
+                    Interlocked.Increment(ref _autoSpawnedCount);
+                    Interlocked.Exchange(ref _consecutiveSpawnFailures, 0);
+                    Log($"[AUTO-HEAL OK] {candidate} đã ONLINE sau {sw.ElapsedMilliseconds}ms! Sẵn sàng tiếp nhận toàn bộ Client.", ConsoleColor.Green);
+                    PrintStatusDashboard();
+                    return candidate;
+                }
+
+                Interlocked.Increment(ref _consecutiveSpawnFailures);
+                Log($"[AUTO-HEAL WARN] {candidate} chưa kịp phản hồi sau {timeoutMs}ms (đã đăng ký vào danh sách — nếu lên trễ HealthCheck sẽ tự bật ONLINE).", ConsoleColor.Yellow);
+                PrintStatusDashboard();
+                return null;
+            }
+            catch (OperationCanceledException)
+            {
+                return null;
+            }
+            catch (Exception ex)
+            {
+                Interlocked.Increment(ref _consecutiveSpawnFailures);
+                Log($"[AUTO-HEAL ERR] Lỗi khi tự động sinh Server dự phòng: {ex.Message}", ConsoleColor.Red);
+                return null;
+            }
+            finally
+            {
+                if (lockTaken)
+                    _autoSpawnSemaphore.Release();
+            }
+        }
+
+        internal static string ComputeNextBackupServerName(IEnumerable<BackendNode> existingNodes)
+        {
+            int maxNum = 2;
+            if (existingNodes != null)
+            {
+                foreach (BackendNode node in existingNodes)
+                {
+                    if (node == null || string.IsNullOrWhiteSpace(node.Name)) continue;
+                    string name = node.Name.Trim();
+                    int dashIdx = name.LastIndexOf('-');
+                    int parsed;
+                    if (dashIdx >= 0 && dashIdx + 1 < name.Length && int.TryParse(name.Substring(dashIdx + 1), out parsed))
+                    {
+                        if (parsed > maxNum) maxNum = parsed;
+                    }
+                }
+            }
+            return "Server-" + (maxNum + 1);
+        }
+
+        internal static int FindNextAvailablePort(IEnumerable<BackendNode> existingNodes, int basePort)
+        {
+            HashSet<int> usedPorts = new HashSet<int>();
+            if (existingNodes != null)
+            {
+                foreach (BackendNode n in existingNodes)
+                {
+                    if (n != null) usedPorts.Add(n.Port);
+                }
+            }
+
+            int start = Math.Max(1024, Math.Min(60000, basePort));
+            for (int port = start; port <= 64500; port++)
+            {
+                if (usedPorts.Contains(port))
+                    continue;
+                if (!IsTcpPortFree(port))
+                    continue;
+
+                // Kiểm tra luôn cổng QR HTTP mặc định (port + 1000) để Server mới không bị đụng cổng QR
+                int qrPort = port + 1000;
+                if (qrPort <= 65535 && !IsTcpPortFree(qrPort))
+                    continue;
+
+                return port;
+            }
+            return -1;
+        }
+
+        private static bool IsTcpPortFree(int port)
+        {
+            TcpListener probe = null;
+            try
+            {
+                probe = new TcpListener(IPAddress.Loopback, port);
+                probe.Start();
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                try { if (probe != null) probe.Stop(); } catch { }
+            }
+        }
+
+        private bool LaunchServerProcess(string exePath, string arguments)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    Arguments = arguments,
+                    WorkingDirectory = Path.GetDirectoryName(exePath) ?? AppDomain.CurrentDomain.BaseDirectory,
+                    UseShellExecute = true,
+                    WindowStyle = ProcessWindowStyle.Normal
+                };
+                Process proc = Process.Start(psi);
+                return proc != null;
+            }
+            catch (Exception ex)
+            {
+                Log($"[AUTO-HEAL ERR] Process.Start thất bại ({exePath}): {ex.Message}", ConsoleColor.Red);
+                return false;
             }
         }
 
@@ -350,11 +758,12 @@ namespace TicketBooking.LoadBalancer
 
         public void PrintStatusDashboard()
         {
+            List<BackendNode> snapshot = GetNodesSnapshot();
             lock (_consoleLock)
             {
-                long totalDispatched = _nodes.Sum(n => n.TotalHandledConnections);
-                int totalActive = _nodes.Sum(n => n.ActiveConnections);
-                int onlineCount = _nodes.Count(n => n.IsAlive);
+                long totalDispatched = snapshot.Sum(n => n.TotalHandledConnections);
+                int totalActive = snapshot.Sum(n => n.ActiveConnections);
+                int onlineCount = snapshot.Count(n => n.IsAlive);
 
                 WriteColoredLine("┌───────────────────┬──────────────────────┬─────────┬────────┬───────┬─────────┬────────┐", ConsoleColor.DarkCyan);
                 WriteColoredLine(
@@ -363,7 +772,7 @@ namespace TicketBooking.LoadBalancer
                     ConsoleColor.Cyan);
                 WriteColoredLine("├───────────────────┼──────────────────────┼─────────┼────────┼───────┼─────────┼────────┤", ConsoleColor.DarkCyan);
 
-                foreach (BackendNode n in _nodes)
+                foreach (BackendNode n in snapshot)
                 {
                     double share = totalDispatched > 0
                         ? Math.Round(n.TotalHandledConnections * 100.0 / totalDispatched, 1)
@@ -385,8 +794,11 @@ namespace TicketBooking.LoadBalancer
                 }
 
                 WriteColoredLine("└───────────────────┴──────────────────────┴─────────┴────────┴───────┴─────────┴────────┘", ConsoleColor.DarkCyan);
+                string autoHealTag = (_autoSpawn != null && _autoSpawn.Enabled)
+                    ? $" | Auto-Heal: ON (Đã sinh: {AutoSpawnedCount})"
+                    : string.Empty;
                 WriteColoredLine(
-                    $"  Thuật toán: Least Connections + Round-Robin | Online: {onlineCount}/{_nodes.Count} | Đang phục vụ: {totalActive} Client | Tổng phiên: {totalDispatched}",
+                    $"  Thuật toán: Least Connections + Round-Robin | Online: {onlineCount}/{snapshot.Count} | Đang phục vụ: {totalActive} Client | Tổng phiên: {totalDispatched}{autoHealTag}",
                     ConsoleColor.Yellow);
             }
         }

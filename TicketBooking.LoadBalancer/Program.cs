@@ -39,8 +39,20 @@ namespace TicketBooking.LoadBalancer
             TlsValidationMode nodeTlsMode = TlsValidationHelper.ParseMode(rawTlsMode, defaultTlsMode);
             string nodeTlsTargetHost = GetArg(args, "--tls-host") ?? GetSetting(settings, "NodeTlsTargetHost") ?? "localhost";
 
+            AutoSpawnOptions autoSpawn = new AutoSpawnOptions
+            {
+                Enabled = ParseBoolSetting(GetArg(args, "--autospawn") ?? GetSetting(settings, "AutoSpawnBackupEnabled"), true),
+                ServerExePath = GetArg(args, "--server-exe") ?? GetSetting(settings, "ServerExePath"),
+                BindIp = GetArg(args, "--backup-ip") ?? GetSetting(settings, "BackupServerBindIp") ?? "0.0.0.0",
+                BasePort = ParseIntSetting(GetArg(args, "--backup-port") ?? GetSetting(settings, "BackupServerBasePort"), 8003),
+                MaxAutoSpawnedServers = ParseNonNegativeIntSetting(GetArg(args, "--max-spawn") ?? GetSetting(settings, "MaxAutoSpawnedServers"), 10),
+                MaxConsecutiveFailures = ParseNonNegativeIntSetting(GetSetting(settings, "MaxConsecutiveSpawnFailures"), 3),
+                CooldownSeconds = ParseNonNegativeIntSetting(GetSetting(settings, "AutoSpawnCooldownSeconds"), 5),
+                StartupTimeoutMs = ParseIntSetting(GetSetting(settings, "AutoSpawnStartupTimeoutMs"), 10000)
+            };
+
             Console.Title = $"TicketBooking - TCP Load Balancer (Port {listenPort})";
-            Console.WriteLine($"Chế độ HealthCheck: {(useTlsPing ? "TlsPing" : "TcpConnect")} ({intervalMs} ms) | TLS Node: {nodeTlsMode}");
+            Console.WriteLine($"Chế độ HealthCheck: {(useTlsPing ? "TlsPing" : "TcpConnect")} ({intervalMs} ms) | TLS Node: {nodeTlsMode} | Auto-Heal: {(autoSpawn.Enabled ? "BẬT" : "TẮT")}");
 
             TcpLoadBalancer lb = new TcpLoadBalancer(
                 listenPort,
@@ -49,7 +61,8 @@ namespace TicketBooking.LoadBalancer
                 useTlsPing,
                 nodeTlsMode,
                 allowedNodeThumbprints,
-                nodeTlsTargetHost);
+                nodeTlsTargetHost,
+                autoSpawn);
             try
             {
                 lb.Start();
@@ -72,7 +85,7 @@ namespace TicketBooking.LoadBalancer
             }
             else
             {
-                Console.WriteLine("Phím tắt: [S] Xem bảng phân tải | [C] Xóa màn hình & xem bảng | [Q] Dừng Load Balancer");
+                Console.WriteLine("Phím tắt: [S] Xem bảng phân tải | [H] Sinh thêm Server dự phòng | [C] Xóa màn hình & xem bảng | [Q] Dừng Load Balancer");
                 while (true)
                 {
                     ConsoleKey key = Console.ReadKey(true).Key;
@@ -80,6 +93,8 @@ namespace TicketBooking.LoadBalancer
                         break;
                     if (key == ConsoleKey.S)
                         lb.PrintStatusDashboard();
+                    else if (key == ConsoleKey.H)
+                        _ = lb.TriggerManualBackupSpawnAsync();
                     else if (key == ConsoleKey.C)
                     {
                         try { Console.Clear(); } catch { }
@@ -145,6 +160,19 @@ namespace TicketBooking.LoadBalancer
         {
             int val;
             return int.TryParse(raw, out val) && val > 0 && val <= 65535 ? val : fallback;
+        }
+
+        private static int ParseNonNegativeIntSetting(string raw, int fallback)
+        {
+            int val;
+            return int.TryParse(raw, out val) && val >= 0 ? val : fallback;
+        }
+
+        private static bool ParseBoolSetting(string raw, bool fallback)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return fallback;
+            bool val;
+            return bool.TryParse(raw.Trim(), out val) ? val : fallback;
         }
 
         private static List<BackendNode> ParseBackendNodes(string raw)
