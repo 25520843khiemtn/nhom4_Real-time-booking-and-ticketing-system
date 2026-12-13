@@ -110,6 +110,12 @@ namespace TicketBooking.Server
             await BroadcastPeerProtocolAsync(MessageTypes.SERVER_SYNC_ANNOUNCEMENT, announcement, logError: false);
         }
 
+        public async Task SyncWatchersToPeersAsync(PeerWatchersSyncPayload watchersSnapshot)
+        {
+            if (_peers.Count == 0 || watchersSnapshot == null) return;
+            await BroadcastPeerProtocolAsync(MessageTypes.SERVER_SYNC_WATCHERS, watchersSnapshot, logError: false);
+        }
+
         private async Task BroadcastPeerProtocolAsync(string messageType, object payload, bool logError)
         {
             ProtocolMessage syncMsg = ProtocolMessage.CreateResponse(
@@ -134,7 +140,7 @@ namespace TicketBooking.Server
             }
         }
 
-        public async Task StartHeartbeatLoopAsync(CancellationToken token)
+        public async Task StartHeartbeatLoopAsync(CancellationToken token, Func<PeerWatchersSyncPayload> watchersSnapshotProvider = null)
         {
             if (_peers.Count == 0) return;
 
@@ -163,6 +169,22 @@ namespace TicketBooking.Server
                 string json = JsonConvert.SerializeObject(hb);
 
                 await Task.WhenAll(_peers.Select(peer => SendToPeerAsync(peer, json, logError: false)));
+
+                // Đồng bộ định kỳ snapshot số người đang xem suất chiếu/phim để tự hội tụ khi Server mới khởi động lại
+                if (watchersSnapshotProvider != null && !token.IsCancellationRequested)
+                {
+                    try
+                    {
+                        PeerWatchersSyncPayload snapshot = watchersSnapshotProvider();
+                        if (snapshot != null)
+                        {
+                            await SyncWatchersToPeersAsync(snapshot);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
             }
         }
 

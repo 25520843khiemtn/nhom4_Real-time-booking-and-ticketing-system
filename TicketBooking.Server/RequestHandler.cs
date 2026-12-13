@@ -19,6 +19,10 @@ namespace TicketBooking.Server
         private readonly RegistrationOtpManager _registrationOtpManager;
         private readonly MovieChatHub _movieChatHub;
         private readonly Action<ClientSession, int> _onViewShowtimeChanged;
+        private readonly Func<int, int> _getShowtimeViewerCount;
+        private readonly Action<ClientSession, int> _onViewMovieChanged;
+        private readonly Func<int, int> _getMovieViewerCount;
+        private readonly Action<PeerWatchersSyncPayload> _onRemoteWatchersSynced;
         private readonly Action<MovieChatMessageModel, bool> _onMovieChatPosted;
         private readonly Action<AnnouncementPayload> _onRemoteAnnouncementReceived;
         private readonly Action<string> _onPasswordResetDisconnectUser;
@@ -54,7 +58,11 @@ namespace TicketBooking.Server
             Action<AnnouncementPayload> onRemoteAnnouncementReceived = null,
             Action<string> onPasswordResetDisconnectUser = null,
             int maxLoginFailuresPerMinute = 8,
-            int loginLockoutSeconds = 30)
+            int loginLockoutSeconds = 30,
+            Func<int, int> getShowtimeViewerCount = null,
+            Action<ClientSession, int> onViewMovieChanged = null,
+            Func<int, int> getMovieViewerCount = null,
+            Action<PeerWatchersSyncPayload> onRemoteWatchersSynced = null)
         {
             _bookingService = bookingService;
             _serverId = serverId;
@@ -71,6 +79,10 @@ namespace TicketBooking.Server
                 ?? new RegistrationOtpManager(bookingService, new EmailOtpService(logCallback), logCallback);
             _movieChatHub = movieChatHub ?? new MovieChatHub();
             _onViewShowtimeChanged = onViewShowtimeChanged;
+            _getShowtimeViewerCount = getShowtimeViewerCount;
+            _onViewMovieChanged = onViewMovieChanged;
+            _getMovieViewerCount = getMovieViewerCount;
+            _onRemoteWatchersSynced = onRemoteWatchersSynced;
             _onMovieChatPosted = onMovieChatPosted;
             _onRemoteAnnouncementReceived = onRemoteAnnouncementReceived;
             _onPasswordResetDisconnectUser = onPasswordResetDisconnectUser;
@@ -234,6 +246,25 @@ namespace TicketBooking.Server
                         MessageTypes.SERVER_SYNC_ANNOUNCEMENT, req.RequestId, ResponseStatus.SUCCESS,
                         new { Synced = true }, null, _serverId);
 
+                case MessageTypes.SERVER_SYNC_WATCHERS:
+                    if (!IsAuthorizedPeer(req, session))
+                    {
+                        return ProtocolMessage.CreateResponse(
+                            MessageTypes.SERVER_SYNC_WATCHERS, req.RequestId, ResponseStatus.ERROR,
+                            new { Message = "Không có quyền đồng bộ số người đang xem liên Server." }, null, _serverId);
+                    }
+                    if (session != null) session.IsPeer = true;
+                    PeerWatchersSyncPayload remoteWatchers = req.GetData<PeerWatchersSyncPayload>();
+                    if (remoteWatchers != null)
+                    {
+                        if (string.IsNullOrWhiteSpace(remoteWatchers.SourceServerId))
+                            remoteWatchers.SourceServerId = req.ServerId;
+                        _onRemoteWatchersSynced?.Invoke(remoteWatchers);
+                    }
+                    return ProtocolMessage.CreateResponse(
+                        MessageTypes.SERVER_SYNC_WATCHERS, req.RequestId, ResponseStatus.SUCCESS,
+                        new { Synced = true }, null, _serverId);
+
                 case MessageTypes.LOGIN:
                     return HandleLogin(req, session);
 
@@ -311,6 +342,9 @@ namespace TicketBooking.Server
 
                 case MessageTypes.VIEW_SHOWTIME:
                     return HandleViewShowtime(req, session);
+
+                case MessageTypes.VIEW_MOVIE:
+                    return HandleViewMovie(req, session);
 
                 case MessageTypes.JOIN_MOVIE_CHAT:
                     return HandleJoinMovieChat(req, session);
@@ -948,9 +982,32 @@ namespace TicketBooking.Server
             int showtimeId = payload != null ? Math.Max(0, payload.ShowtimeId) : 0;
 
             _onViewShowtimeChanged?.Invoke(session, showtimeId);
+            int viewerCount = showtimeId > 0
+                ? Math.Max(1, _getShowtimeViewerCount != null ? _getShowtimeViewerCount(showtimeId) : 1)
+                : 0;
             return ProtocolMessage.CreateResponse(
                 MessageTypes.VIEW_SHOWTIME, req.RequestId, ResponseStatus.SUCCESS,
-                new { ShowtimeId = showtimeId },
+                new ShowtimeWatchersPayload { ShowtimeId = showtimeId, ViewerCount = viewerCount },
+                activeUser, _serverId);
+        }
+
+        private ProtocolMessage HandleViewMovie(ProtocolMessage req, ClientSession session)
+        {
+            string activeUser;
+            ProtocolMessage authError;
+            if (!TryGetAuthenticatedUser(req, session, "Vui lòng đăng nhập để xem trạng thái người đang xem phim.", out activeUser, out authError))
+                return authError;
+
+            ViewMoviePayload payload = req.GetData<ViewMoviePayload>();
+            int movieId = payload != null ? Math.Max(0, payload.MovieId) : 0;
+
+            _onViewMovieChanged?.Invoke(session, movieId);
+            int viewerCount = movieId > 0
+                ? Math.Max(1, _getMovieViewerCount != null ? _getMovieViewerCount(movieId) : 1)
+                : 0;
+            return ProtocolMessage.CreateResponse(
+                MessageTypes.VIEW_MOVIE, req.RequestId, ResponseStatus.SUCCESS,
+                new MovieWatchersPayload { MovieId = movieId, ViewerCount = viewerCount },
                 activeUser, _serverId);
         }
 

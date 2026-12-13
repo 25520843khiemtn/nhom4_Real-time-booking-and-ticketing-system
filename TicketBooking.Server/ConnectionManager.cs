@@ -15,6 +15,7 @@ namespace TicketBooking.Server
         public bool IsPeer { get; set; }
         public bool IsProbe { get; set; }
         public int ViewingShowtimeId { get; set; }
+        public int ViewingMovieId { get; set; }
         public int ViewingMovieChatId { get; set; }
         public DateTime ConnectedAt { get; set; }
         public TcpClient Client { get; set; }
@@ -28,6 +29,7 @@ namespace TicketBooking.Server
         public string EndPoint { get; set; }
         public string UserId { get; set; }
         public int ViewingShowtimeId { get; set; }
+        public int ViewingMovieId { get; set; }
         public int ViewingMovieChatId { get; set; }
         public DateTime ConnectedAt { get; set; }
     }
@@ -221,6 +223,79 @@ namespace TicketBooking.Server
             }
         }
 
+        public Dictionary<int, int> GetAllShowtimeViewerCounts()
+        {
+            Dictionary<int, int> counts = new Dictionary<int, int>();
+            lock (_lock)
+            {
+                foreach (ClientSession s in _sessions.Values)
+                {
+                    if (s.IsPeer || s.IsProbe || s.ViewingShowtimeId <= 0)
+                        continue;
+
+                    int existing;
+                    counts.TryGetValue(s.ViewingShowtimeId, out existing);
+                    counts[s.ViewingShowtimeId] = existing + 1;
+                }
+            }
+            return counts;
+        }
+
+        public int SetViewingMovie(ClientSession session, int newMovieId, out int previousMovieId)
+        {
+            previousMovieId = 0;
+            if (session == null) return 0;
+
+            lock (_lock)
+            {
+                previousMovieId = session.ViewingMovieId;
+                session.ViewingMovieId = Math.Max(0, newMovieId);
+                return newMovieId > 0
+                    ? _sessions.Values.Count(s => !s.IsPeer && !s.IsProbe && s.ViewingMovieId == newMovieId)
+                    : 0;
+            }
+        }
+
+        public int GetMovieViewerCount(int movieId)
+        {
+            if (movieId <= 0) return 0;
+            lock (_lock)
+            {
+                return _sessions.Values.Count(s => !s.IsPeer && !s.IsProbe && s.ViewingMovieId == movieId);
+            }
+        }
+
+        public Dictionary<int, int> GetAllMovieViewerCounts()
+        {
+            Dictionary<int, int> counts = new Dictionary<int, int>();
+            lock (_lock)
+            {
+                foreach (ClientSession s in _sessions.Values)
+                {
+                    if (s.IsPeer || s.IsProbe || s.ViewingMovieId <= 0)
+                        continue;
+
+                    int existing;
+                    counts.TryGetValue(s.ViewingMovieId, out existing);
+                    counts[s.ViewingMovieId] = existing + 1;
+                }
+            }
+            return counts;
+        }
+
+        public void BroadcastToMovieViewers(int movieId, string jsonLine)
+        {
+            if (movieId <= 0) return;
+            List<ClientSession> snapshot;
+            lock (_lock)
+            {
+                snapshot = _sessions.Values
+                    .Where(s => !s.IsPeer && !s.IsProbe && s.ViewingMovieId == movieId)
+                    .ToList();
+            }
+            SendBatch(snapshot, jsonLine);
+        }
+
         public void SetViewingMovieChat(ClientSession session, int movieId)
         {
             if (session == null) return;
@@ -280,6 +355,7 @@ namespace TicketBooking.Server
                         EndPoint = s.EndPoint,
                         UserId = s.UserId,
                         ViewingShowtimeId = s.ViewingShowtimeId,
+                        ViewingMovieId = s.ViewingMovieId,
                         ViewingMovieChatId = s.ViewingMovieChatId,
                         ConnectedAt = s.ConnectedAt
                     })

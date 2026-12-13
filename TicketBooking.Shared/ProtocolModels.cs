@@ -35,9 +35,11 @@ namespace TicketBooking.Shared
         public const string GET_MOVIE_REVIEWS = "GET_MOVIE_REVIEWS";
         public const string ADD_MOVIE_REVIEW = "ADD_MOVIE_REVIEW";
 
-        // Live Presence (số người cùng xem suất chiếu) & Thông báo đẩy từ Server
+        // Live Presence (số người cùng xem suất chiếu / bộ phim) & Thông báo đẩy từ Server
         public const string VIEW_SHOWTIME = "VIEW_SHOWTIME";
         public const string WATCHERS_UPDATED = "WATCHERS_UPDATED";
+        public const string VIEW_MOVIE = "VIEW_MOVIE";
+        public const string MOVIE_WATCHERS_UPDATED = "MOVIE_WATCHERS_UPDATED";
         public const string SYSTEM_ANNOUNCEMENT = "SYSTEM_ANNOUNCEMENT";
 
         // Phòng chat cộng đồng real-time theo từng bộ phim
@@ -49,6 +51,7 @@ namespace TicketBooking.Shared
         public const string SERVER_SYNC_SEAT = "SERVER_SYNC_SEAT";
         public const string SERVER_SYNC_CHAT = "SERVER_SYNC_CHAT";
         public const string SERVER_SYNC_ANNOUNCEMENT = "SERVER_SYNC_ANNOUNCEMENT";
+        public const string SERVER_SYNC_WATCHERS = "SERVER_SYNC_WATCHERS";
         public const string SERVER_HEARTBEAT = "SERVER_HEARTBEAT";
     }
 
@@ -464,6 +467,30 @@ namespace TicketBooking.Shared
     {
         public int ShowtimeId { get; set; }
         public int ViewerCount { get; set; }
+    }
+
+    public class ViewMoviePayload
+    {
+        public int MovieId { get; set; }
+    }
+
+    public class MovieWatchersPayload
+    {
+        public int MovieId { get; set; }
+        public int ViewerCount { get; set; }
+    }
+
+    public class PeerWatchersSyncPayload
+    {
+        public string SourceServerId { get; set; }
+        public Dictionary<int, int> ShowtimeCounts { get; set; }
+        public Dictionary<int, int> MovieCounts { get; set; }
+
+        public PeerWatchersSyncPayload()
+        {
+            ShowtimeCounts = new Dictionary<int, int>();
+            MovieCounts = new Dictionary<int, int>();
+        }
     }
 
     public class AnnouncementPayload

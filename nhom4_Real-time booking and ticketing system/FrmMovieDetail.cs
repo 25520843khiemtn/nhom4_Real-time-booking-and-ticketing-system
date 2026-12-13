@@ -19,6 +19,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
         private readonly ToolStripStatusLabel _tsslEndpoint;
 
         private readonly Label _lblHeroRating;
+        private readonly Label _lblMovieWatchers;
         private readonly Panel _pnlReviewsSection;
         private readonly Panel _pnlBottomSpacer;
         private readonly FlowLayoutPanel _flpReviewsList;
@@ -88,7 +89,18 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 Font = new Font("Segoe UI", 20F, FontStyle.Bold),
                 ForeColor = Color.White,
                 Location = new Point(0, 4),
-                Size = new Size(420, 40)
+                Size = new Size(250, 40)
+            };
+
+            _lblMovieWatchers = new Label
+            {
+                Text = "● Đang có 1 người xem phim này",
+                Font = new Font("Segoe UI", 8.8F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(253, 224, 71),
+                BackColor = Color.FromArgb(30, 41, 59),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Location = new Point(448, 12),
+                Size = new Size(298, 28)
             };
 
             Button btnBackTop = new Button
@@ -114,6 +126,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             };
 
             pnlHeader.Controls.Add(lblSectionTitle);
+            pnlHeader.Controls.Add(_lblMovieWatchers);
             pnlHeader.Controls.Add(btnBackTop);
             pnlHeader.Controls.Add(divider);
 
@@ -450,7 +463,106 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
             SelectStars(5);
             StatusBarHelper.Attach(this, _tsslServer, _tsslEndpoint);
-            Load += async (s, e) => await LoadReviewsAsync();
+
+            if (AppSession.Connection != null)
+            {
+                AppSession.Connection.MessageReceived -= Connection_MessageReceived;
+                AppSession.Connection.MessageReceived += Connection_MessageReceived;
+            }
+            AppSession.Reconnected -= AppSession_Reconnected;
+            AppSession.Reconnected += AppSession_Reconnected;
+
+            Load += async (s, e) =>
+            {
+                NotifyViewingMovieAsync(_movie.MovieId);
+                await LoadReviewsAsync();
+            };
+        }
+
+        private void NotifyViewingMovieAsync(int movieId)
+        {
+            if (AppSession.Connection == null || !AppSession.Connection.IsConnected)
+                return;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    ProtocolMessage resp = await AppSession.Connection.SendRequestAsync(new ProtocolMessage
+                    {
+                        MessageType = MessageTypes.VIEW_MOVIE,
+                        UserId = AppSession.UserId,
+                        Data = JObject.FromObject(new ViewMoviePayload { MovieId = movieId })
+                    });
+
+                    if (movieId > 0 && resp != null && resp.Status == ResponseStatus.SUCCESS)
+                    {
+                        MovieWatchersPayload payload = resp.GetData<MovieWatchersPayload>();
+                        if (payload != null && payload.MovieId == _movie.MovieId &&
+                            !IsDisposed && !Disposing && IsHandleCreated)
+                        {
+                            try { BeginInvoke(new Action<int>(UpdateMovieWatchersBadge), payload.ViewerCount); }
+                            catch (ObjectDisposedException) { }
+                            catch (InvalidOperationException) { }
+                        }
+                    }
+                }
+                catch { }
+            });
+        }
+
+        private void Connection_MessageReceived(ProtocolMessage message)
+        {
+            if (message == null || message.MessageType != MessageTypes.MOVIE_WATCHERS_UPDATED)
+                return;
+            if (IsDisposed || Disposing || !IsHandleCreated)
+                return;
+
+            try
+            {
+                MovieWatchersPayload payload = message.GetData<MovieWatchersPayload>();
+                if (payload == null || payload.MovieId != _movie.MovieId)
+                    return;
+
+                BeginInvoke(new Action<int>(UpdateMovieWatchersBadge), payload.ViewerCount);
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+            catch { }
+        }
+
+        private void AppSession_Reconnected()
+        {
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    if (IsDisposed || Disposing) return;
+                    if (AppSession.Connection != null)
+                    {
+                        AppSession.Connection.MessageReceived -= Connection_MessageReceived;
+                        AppSession.Connection.MessageReceived += Connection_MessageReceived;
+                    }
+                    NotifyViewingMovieAsync(_movie.MovieId);
+                }));
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        private void UpdateMovieWatchersBadge(int viewerCount)
+        {
+            if (IsDisposed || Disposing || _lblMovieWatchers == null || _lblMovieWatchers.IsDisposed)
+                return;
+
+            int count = Math.Max(1, viewerCount);
+            _lblMovieWatchers.Text = count > 1
+                ? string.Format("● HOT: Đang có {0} người cùng xem phim này", count)
+                : "● Đang có 1 người xem phim này";
+            _lblMovieWatchers.ForeColor = count > 1
+                ? Color.FromArgb(251, 113, 133)
+                : Color.FromArgb(253, 224, 71);
         }
 
         private void SelectStars(int stars)
@@ -754,6 +866,12 @@ namespace nhom4_Real_time_booking_and_ticketing_system
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            NotifyViewingMovieAsync(0);
+            AppSession.Reconnected -= AppSession_Reconnected;
+            if (AppSession.Connection != null)
+            {
+                AppSession.Connection.MessageReceived -= Connection_MessageReceived;
+            }
             if (_picPoster != null && _picPoster.Image != null)
             {
                 Image img = _picPoster.Image;

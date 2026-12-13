@@ -536,8 +536,8 @@ namespace TicketBooking.Shared
         }
 
         /// <summary>
-        /// Xuất mã QR trực tiếp thành mảng byte ảnh PNG chuẩn (Grayscale 8-bit, không phụ thuộc System.Drawing/GDI+).
-        /// Dùng để đính kèm hình QR sắc nét vào email Vé Điện Tử.
+        /// Xuất mã QR trực tiếp thành mảng byte ảnh PNG chuẩn Truecolor RGB 24-bit (không phụ thuộc System.Drawing/GDI+).
+        /// Dùng để đính kèm hình QR sắc nét và tương thích tuyệt đối với Gmail Web/Mobile, Outlook, Apple Mail.
         /// </summary>
         public static byte[] EncodeToPngBytes(string text, int pixelsPerModule = 6, int quietZoneModules = 4)
         {
@@ -548,8 +548,8 @@ namespace TicketBooking.Shared
             int totalModules = moduleCount + quiet * 2;
             int imageSize = totalModules * scale;
 
-            // Mỗi hàng PNG gồm 1 byte filter (0 = None) + imageSize byte pixel (0 = đen, 255 = trắng)
-            int stride = 1 + imageSize;
+            // Mỗi hàng PNG gồm 1 byte filter (0 = None) + imageSize * 3 byte RGB (0,0,0 = đen; 255,255,255 = trắng)
+            int stride = 1 + (imageSize * 3);
             byte[] rawImage = new byte[stride * imageSize];
 
             for (int y = 0; y < imageSize; y++)
@@ -563,7 +563,11 @@ namespace TicketBooking.Shared
                 {
                     int mx = (x / scale) - quiet;
                     bool isDark = inY && mx >= 0 && mx < moduleCount && modules[my, mx];
-                    rawImage[rowOffset + 1 + x] = isDark ? (byte)0 : (byte)255;
+                    byte channel = isDark ? (byte)0 : (byte)255;
+                    int pixelOffset = rowOffset + 1 + (x * 3);
+                    rawImage[pixelOffset] = channel;
+                    rawImage[pixelOffset + 1] = channel;
+                    rawImage[pixelOffset + 2] = channel;
                 }
             }
 
@@ -574,12 +578,12 @@ namespace TicketBooking.Shared
                 // PNG Signature
                 png.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, 0, 8);
 
-                // IHDR chunk (13 bytes): Width, Height, BitDepth=8, ColorType=0 (Grayscale), Compression=0, Filter=0, Interlace=0
+                // IHDR chunk (13 bytes): Width, Height, BitDepth=8, ColorType=2 (Truecolor RGB 24-bit), Compression=0, Filter=0, Interlace=0
                 byte[] ihdr = new byte[13];
                 WriteBigEndianInt32(ihdr, 0, imageSize);
                 WriteBigEndianInt32(ihdr, 4, imageSize);
                 ihdr[8] = 8;
-                ihdr[9] = 0;
+                ihdr[9] = 2;
                 ihdr[10] = 0;
                 ihdr[11] = 0;
                 ihdr[12] = 0;
