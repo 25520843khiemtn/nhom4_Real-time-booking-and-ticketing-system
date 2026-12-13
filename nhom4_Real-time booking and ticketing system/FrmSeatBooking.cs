@@ -150,15 +150,41 @@ namespace nhom4_Real_time_booking_and_ticketing_system
             {
                 try
                 {
-                    await AppSession.Connection.SendRequestAsync(new ProtocolMessage
+                    ProtocolMessage resp = await AppSession.Connection.SendRequestAsync(new ProtocolMessage
                     {
                         MessageType = MessageTypes.VIEW_SHOWTIME,
                         UserId = AppSession.UserId,
                         Data = JObject.FromObject(new ViewShowtimePayload { ShowtimeId = showtimeId })
                     });
+
+                    if (showtimeId > 0 && resp != null && resp.Status == ResponseStatus.SUCCESS)
+                    {
+                        ShowtimeWatchersPayload payload = resp.GetData<ShowtimeWatchersPayload>();
+                        if (payload != null && payload.ShowtimeId == _selectedShowtime.ShowtimeId &&
+                            !IsDisposed && !Disposing && IsHandleCreated)
+                        {
+                            try { BeginInvoke(new Action<int>(UpdateLiveWatchersBadge), payload.ViewerCount); }
+                            catch (ObjectDisposedException) { }
+                            catch (InvalidOperationException) { }
+                        }
+                    }
                 }
                 catch { }
             });
+        }
+
+        private void UpdateLiveWatchersBadge(int viewerCount)
+        {
+            if (IsDisposed || Disposing || _lblLiveWatchers == null || _lblLiveWatchers.IsDisposed)
+                return;
+
+            int count = Math.Max(1, viewerCount);
+            _lblLiveWatchers.Text = count > 1
+                ? string.Format("● HOT: Đang có {0} người cùng xem suất này", count)
+                : "● Đang có 1 người xem suất chiếu này";
+            _lblLiveWatchers.ForeColor = count > 1
+                ? Color.FromArgb(251, 113, 133)
+                : Color.FromArgb(253, 224, 71);
         }
 
         private void AddSeatTierLegendBar()
@@ -843,13 +869,7 @@ namespace nhom4_Real_time_booking_and_ticketing_system
                 if (payload == null || payload.ShowtimeId != _selectedShowtime.ShowtimeId)
                     return;
 
-                int count = Math.Max(1, payload.ViewerCount);
-                _lblLiveWatchers.Text = count > 1
-                    ? string.Format("● HOT: Đang có {0} người cùng xem suất này", count)
-                    : "● Đang có 1 người xem suất chiếu này";
-                _lblLiveWatchers.ForeColor = count > 1
-                    ? Color.FromArgb(251, 113, 133)
-                    : Color.FromArgb(253, 224, 71);
+                UpdateLiveWatchersBadge(payload.ViewerCount);
             }
             catch { }
         }

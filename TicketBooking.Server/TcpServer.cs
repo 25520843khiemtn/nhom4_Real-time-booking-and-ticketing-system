@@ -72,6 +72,18 @@ namespace TicketBooking.Server
         private DateTime _lobbyBoardCacheUtc = DateTime.MinValue;
         private List<LobbyShowtimeItemModel> _lobbyBoardCache = new List<LobbyShowtimeItemModel>();
 
+        private sealed class RemotePeerWatchersState
+        {
+            public Dictionary<int, int> ShowtimeCounts = new Dictionary<int, int>();
+            public Dictionary<int, int> MovieCounts = new Dictionary<int, int>();
+            public DateTime UpdatedAtUtc;
+        }
+
+        private readonly Dictionary<string, RemotePeerWatchersState> _remoteWatchersByPeer =
+            new Dictionary<string, RemotePeerWatchersState>(StringComparer.OrdinalIgnoreCase);
+        private readonly object _remoteWatchersLock = new object();
+        private static readonly TimeSpan RemoteWatchersTtl = TimeSpan.FromSeconds(30);
+
         public string StaffCheckInPin
         {
             get { return _paymentHttpServer != null ? _paymentHttpServer.StaffCheckInPin : null; }
@@ -228,7 +240,11 @@ namespace TicketBooking.Server
                 onViewShowtimeChanged: HandleViewShowtimeChanged,
                 onMovieChatPosted: HandleMovieChatPosted,
                 onRemoteAnnouncementReceived: HandleRemoteAnnouncementReceived,
-                onPasswordResetDisconnectUser: HandlePasswordResetDisconnectUser);
+                onPasswordResetDisconnectUser: HandlePasswordResetDisconnectUser,
+                getShowtimeViewerCount: GetTotalShowtimeViewerCount,
+                onViewMovieChanged: HandleViewMovieChanged,
+                getMovieViewerCount: GetTotalMovieViewerCount,
+                onRemoteWatchersSynced: HandleRemoteWatchersSynced);
 
             IPAddress ip = string.IsNullOrWhiteSpace(ipAddress) || ipAddress == "0.0.0.0"
                 ? IPAddress.Any
@@ -248,7 +264,8 @@ namespace TicketBooking.Server
 
             Task.Run(() => AcceptLoopAsync(_cts.Token));
             Task.Run(() => _bookingService.StartTimeoutWatcherAsync(_cts.Token));
-            Task.Run(() => _peerSyncManager.StartHeartbeatLoopAsync(_cts.Token));
+            Task.Run(() => _peerSyncManager.StartHeartbeatLoopAsync(_cts.Token, BuildLocalWatchersSnapshot));
+            Task.Run(() => StartRemoteWatchersCleanupLoopAsync(_cts.Token));
             if (activeSqlRepo != null && autoRefreshEnabled)
             {
                 Task.Run(() => StartDailyScheduleWatcherAsync(activeSqlRepo, rollingShowtimeDays, _cts.Token));
@@ -402,12 +419,24 @@ namespace TicketBooking.Server
                     string disconnectedUserId = session.UserId;
                     string disconnectedConnectionId = session.ConnectionId;
                     int previousViewingShowtime = session.ViewingShowtimeId;
+                    int previousViewingMovie = session.ViewingMovieId;
 
                     _connectionManager.RemoveClient(disconnectedConnectionId);
 
-                    if (!isServerShuttingDown && previousViewingShowtime > 0)
+                    if (!isServerShuttingDown)
                     {
-                        BroadcastWatchersCount(previousViewingShowtime);
+                        if (previousViewingShowtime > 0)
+                        {
+                            BroadcastWatchersCount(previousViewingShowtime);
+                        }
+                        if (previousViewingMovie > 0)
+                        {
+                            BroadcastMovieWatchersCount(previousViewingMovie);
+                        }
+                        if (previousViewingShowtime > 0 || previousViewingMovie > 0)
+                        {
+                            SyncLocalWatchersToPeersAsync();
+                        }
                     }
 
                     // Chỉ giải phóng ghế nếu Server KHÔNG đang tắt (failover), User không còn phiên nào khác hoạt động,
@@ -558,12 +587,198 @@ namespace TicketBooking.Server
             {
                 BroadcastWatchersCount(newShowtimeId);
             }
+            if (prevShowtimeId != newShowtimeId)
+            {
+                SyncLocalWatchersToPeersAsync();
+            }
+        }
+
+        private void HandleViewMovieChanged(ClientSession session, int newMovieId)
+        {
+            if (_connectionManager == null || session == null) return;
+            int prevMovieId;
+            _connectionManager.SetViewingMovie(session, newMovieId, out prevMovieId);
+            if (prevMovieId > 0 && prevMovieId != newMovieId)
+            {
+                BroadcastMovieWatchersCount(prevMovieId);
+            }
+            if (newMovieId > 0)
+            {
+                BroadcastMovieWatchersCount(newMovieId);
+            }
+            if (prevMovieId != newMovieId)
+            {
+                SyncLocalWatchersToPeersAsync();
+            }
+        }
+
+        internal int GetTotalShowtimeViewerCount(int showtimeId)
+        {
+            if (showtimeId <= 0) return 0;
+            int total = _connectionManager != null ? _connectionManager.GetShowtimeViewerCount(showtimeId) : 0;
+            DateTime nowUtc = DateTime.UtcNow;
+
+            lock (_remoteWatchersLock)
+            {
+                foreach (KeyValuePair<string, RemotePeerWatchersState> kv in _remoteWatchersByPeer)
+                {
+                    if ((nowUtc - kv.Value.UpdatedAtUtc) > RemoteWatchersTtl)
+                        continue;
+
+                    int peerCount;
+                    if (kv.Value.ShowtimeCounts.TryGetValue(showtimeId, out peerCount) && peerCount > 0)
+                    {
+                        total += peerCount;
+                    }
+                }
+            }
+            return total;
+        }
+
+        internal int GetTotalMovieViewerCount(int movieId)
+        {
+            if (movieId <= 0) return 0;
+            int total = _connectionManager != null ? _connectionManager.GetMovieViewerCount(movieId) : 0;
+            DateTime nowUtc = DateTime.UtcNow;
+
+            lock (_remoteWatchersLock)
+            {
+                foreach (KeyValuePair<string, RemotePeerWatchersState> kv in _remoteWatchersByPeer)
+                {
+                    if ((nowUtc - kv.Value.UpdatedAtUtc) > RemoteWatchersTtl)
+                        continue;
+
+                    int peerCount;
+                    if (kv.Value.MovieCounts.TryGetValue(movieId, out peerCount) && peerCount > 0)
+                    {
+                        total += peerCount;
+                    }
+                }
+            }
+            return total;
+        }
+
+        private PeerWatchersSyncPayload BuildLocalWatchersSnapshot()
+        {
+            return new PeerWatchersSyncPayload
+            {
+                SourceServerId = _serverId,
+                ShowtimeCounts = _connectionManager != null ? _connectionManager.GetAllShowtimeViewerCounts() : new Dictionary<int, int>(),
+                MovieCounts = _connectionManager != null ? _connectionManager.GetAllMovieViewerCounts() : new Dictionary<int, int>()
+            };
+        }
+
+        private void SyncLocalWatchersToPeersAsync()
+        {
+            if (_peerSyncManager == null) return;
+            PeerWatchersSyncPayload snapshot = BuildLocalWatchersSnapshot();
+            _ = Task.Run(async () =>
+            {
+                try { await _peerSyncManager.SyncWatchersToPeersAsync(snapshot); }
+                catch { }
+            });
+        }
+
+        internal void HandleRemoteWatchersSynced(PeerWatchersSyncPayload remote)
+        {
+            if (remote == null || string.IsNullOrWhiteSpace(remote.SourceServerId))
+                return;
+
+            string sourceId = remote.SourceServerId.Trim();
+            if (string.Equals(sourceId, _serverId, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            Dictionary<int, int> newShowtimes = new Dictionary<int, int>();
+            if (remote.ShowtimeCounts != null)
+            {
+                foreach (KeyValuePair<int, int> kv in remote.ShowtimeCounts)
+                {
+                    if (kv.Key > 0 && kv.Value > 0)
+                        newShowtimes[kv.Key] = kv.Value;
+                }
+            }
+
+            Dictionary<int, int> newMovies = new Dictionary<int, int>();
+            if (remote.MovieCounts != null)
+            {
+                foreach (KeyValuePair<int, int> kv in remote.MovieCounts)
+                {
+                    if (kv.Key > 0 && kv.Value > 0)
+                        newMovies[kv.Key] = kv.Value;
+                }
+            }
+
+            HashSet<int> affectedShowtimes = new HashSet<int>(newShowtimes.Keys);
+            HashSet<int> affectedMovies = new HashSet<int>(newMovies.Keys);
+
+            lock (_remoteWatchersLock)
+            {
+                RemotePeerWatchersState prev;
+                if (_remoteWatchersByPeer.TryGetValue(sourceId, out prev))
+                {
+                    foreach (int id in prev.ShowtimeCounts.Keys) affectedShowtimes.Add(id);
+                    foreach (int id in prev.MovieCounts.Keys) affectedMovies.Add(id);
+                }
+
+                _remoteWatchersByPeer[sourceId] = new RemotePeerWatchersState
+                {
+                    ShowtimeCounts = newShowtimes,
+                    MovieCounts = newMovies,
+                    UpdatedAtUtc = DateTime.UtcNow
+                };
+            }
+
+            foreach (int showtimeId in affectedShowtimes)
+            {
+                BroadcastWatchersCount(showtimeId);
+            }
+            foreach (int movieId in affectedMovies)
+            {
+                BroadcastMovieWatchersCount(movieId);
+            }
+        }
+
+        private async Task StartRemoteWatchersCleanupLoopAsync(CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                try { await Task.Delay(10000, token); }
+                catch (TaskCanceledException) { break; }
+
+                DateTime nowUtc = DateTime.UtcNow;
+                HashSet<int> affectedShowtimes = new HashSet<int>();
+                HashSet<int> affectedMovies = new HashSet<int>();
+
+                lock (_remoteWatchersLock)
+                {
+                    List<string> expiredPeers = new List<string>();
+                    foreach (KeyValuePair<string, RemotePeerWatchersState> kv in _remoteWatchersByPeer)
+                    {
+                        if ((nowUtc - kv.Value.UpdatedAtUtc) > RemoteWatchersTtl)
+                        {
+                            expiredPeers.Add(kv.Key);
+                            foreach (int id in kv.Value.ShowtimeCounts.Keys) affectedShowtimes.Add(id);
+                            foreach (int id in kv.Value.MovieCounts.Keys) affectedMovies.Add(id);
+                        }
+                    }
+
+                    foreach (string peerId in expiredPeers)
+                    {
+                        _remoteWatchersByPeer.Remove(peerId);
+                    }
+                }
+
+                foreach (int showtimeId in affectedShowtimes)
+                    BroadcastWatchersCount(showtimeId);
+                foreach (int movieId in affectedMovies)
+                    BroadcastMovieWatchersCount(movieId);
+            }
         }
 
         private void BroadcastWatchersCount(int showtimeId)
         {
             if (_connectionManager == null || showtimeId <= 0) return;
-            int count = _connectionManager.GetShowtimeViewerCount(showtimeId);
+            int count = GetTotalShowtimeViewerCount(showtimeId);
             ProtocolMessage push = ProtocolMessage.CreateResponse(
                 MessageTypes.WATCHERS_UPDATED,
                 Guid.NewGuid().ToString(),
@@ -574,6 +789,22 @@ namespace TicketBooking.Server
             string json = JsonConvert.SerializeObject(push);
             _connectionManager.BroadcastToShowtimeViewers(showtimeId, json);
             RecordPacketTrace("PUSH", json, "Showtime#" + showtimeId, null);
+        }
+
+        private void BroadcastMovieWatchersCount(int movieId)
+        {
+            if (_connectionManager == null || movieId <= 0) return;
+            int count = GetTotalMovieViewerCount(movieId);
+            ProtocolMessage push = ProtocolMessage.CreateResponse(
+                MessageTypes.MOVIE_WATCHERS_UPDATED,
+                Guid.NewGuid().ToString(),
+                ResponseStatus.SUCCESS,
+                new MovieWatchersPayload { MovieId = movieId, ViewerCount = count },
+                null,
+                _serverId);
+            string json = JsonConvert.SerializeObject(push);
+            _connectionManager.BroadcastToMovieViewers(movieId, json);
+            RecordPacketTrace("PUSH", json, "Movie#" + movieId, null);
         }
 
         private void HandleMovieChatPosted(MovieChatMessageModel chatMsg, bool syncToPeers)

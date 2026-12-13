@@ -402,4 +402,81 @@ public class SecurityAndLoadBalancerTests
         Assert.Equal(2, launchAttempts);
         Assert.Equal(2, lb.ConsecutiveSpawnFailures);
     }
+
+    [Fact]
+    public void RequestHandler_view_showtime_and_view_movie_return_cluster_viewer_counts()
+    {
+        var repo = new InMemoryBookingRepository();
+        var service = new BookingService(repo, _ => { });
+        var connMgr = new ConnectionManager();
+        var tcpSrv = new TcpServer();
+
+        var s1 = new ClientSession { ConnectionId = "c1", EndPoint = "127.0.0.1:1001", UserId = "u1" };
+        var s2 = new ClientSession { ConnectionId = "c2", EndPoint = "127.0.0.1:1002", UserId = "u2" };
+        int localShowtimeViewers = 0;
+        int localMovieViewers = 0;
+
+        var handler = new RequestHandler(
+            service,
+            "Server-1",
+            _ => { },
+            peerAuthToken: "CLUSTER-TOK",
+            onViewShowtimeChanged: (sess, sid) => { sess.ViewingShowtimeId = sid; localShowtimeViewers = (s1.ViewingShowtimeId == 101 ? 1 : 0) + (s2.ViewingShowtimeId == 101 ? 1 : 0); },
+            getShowtimeViewerCount: sid => (sid == 101 ? localShowtimeViewers : 0) + tcpSrv.GetTotalShowtimeViewerCount(sid),
+            onViewMovieChanged: (sess, mid) => { sess.ViewingMovieId = mid; localMovieViewers = (s1.ViewingMovieId == 5 ? 1 : 0) + (s2.ViewingMovieId == 5 ? 1 : 0); },
+            getMovieViewerCount: mid => (mid == 5 ? localMovieViewers : 0) + tcpSrv.GetTotalMovieViewerCount(mid),
+            onRemoteWatchersSynced: remote => tcpSrv.HandleRemoteWatchersSynced(remote));
+
+        // 1. Client 1 xem suất 101 & phim 5 -> count = 1
+        string reqSt1 = JsonConvert.SerializeObject(new ProtocolMessage { MessageType = MessageTypes.VIEW_SHOWTIME, Data = JObject.FromObject(new ViewShowtimePayload { ShowtimeId = 101 }) });
+        var respSt1 = JsonConvert.DeserializeObject<ProtocolMessage>(handler.HandleRawMessage(reqSt1, s1));
+        Assert.Equal(ResponseStatus.SUCCESS, respSt1.Status);
+        Assert.Equal(1, respSt1.GetData<ShowtimeWatchersPayload>().ViewerCount);
+
+        string reqMv1 = JsonConvert.SerializeObject(new ProtocolMessage { MessageType = MessageTypes.VIEW_MOVIE, Data = JObject.FromObject(new ViewMoviePayload { MovieId = 5 }) });
+        var respMv1 = JsonConvert.DeserializeObject<ProtocolMessage>(handler.HandleRawMessage(reqMv1, s1));
+        Assert.Equal(ResponseStatus.SUCCESS, respMv1.Status);
+        Assert.Equal(1, respMv1.GetData<MovieWatchersPayload>().ViewerCount);
+
+        // 2. Client 2 từ Server-2 đồng bộ sang qua SERVER_SYNC_WATCHERS -> count tăng lên 2
+        var badSync = JsonConvert.SerializeObject(new ProtocolMessage
+        {
+            MessageType = MessageTypes.SERVER_SYNC_WATCHERS,
+            PeerToken = "WRONG-TOK",
+            Data = JObject.FromObject(new PeerWatchersSyncPayload
+            {
+                SourceServerId = "Server-2",
+                ShowtimeCounts = new Dictionary<int, int> { { 101, 1 } },
+                MovieCounts = new Dictionary<int, int> { { 5, 1 } }
+            })
+        });
+        var badResp = JsonConvert.DeserializeObject<ProtocolMessage>(handler.HandleRawMessage(badSync, new ClientSession { ConnectionId = "pbad", EndPoint = "127.0.0.1:8002" }));
+        Assert.Equal(ResponseStatus.ERROR, badResp.Status);
+
+        var goodSync = JsonConvert.SerializeObject(new ProtocolMessage
+        {
+            MessageType = MessageTypes.SERVER_SYNC_WATCHERS,
+            PeerToken = "CLUSTER-TOK",
+            Data = JObject.FromObject(new PeerWatchersSyncPayload
+            {
+                SourceServerId = "Server-2",
+                ShowtimeCounts = new Dictionary<int, int> { { 101, 1 } },
+                MovieCounts = new Dictionary<int, int> { { 5, 1 } }
+            })
+        });
+        var goodResp = JsonConvert.DeserializeObject<ProtocolMessage>(handler.HandleRawMessage(goodSync, new ClientSession { ConnectionId = "pgood", EndPoint = "127.0.0.1:8002" }));
+        Assert.Equal(ResponseStatus.SUCCESS, goodResp.Status);
+
+        // Client 2 cục bộ cũng vào xem -> tổng toàn cụm = 2 local + 1 remote = 3
+        var respSt2 = JsonConvert.DeserializeObject<ProtocolMessage>(handler.HandleRawMessage(reqSt1, s2));
+        Assert.Equal(3, respSt2.GetData<ShowtimeWatchersPayload>().ViewerCount);
+        var respMv2 = JsonConvert.DeserializeObject<ProtocolMessage>(handler.HandleRawMessage(reqMv1, s2));
+        Assert.Equal(3, respMv2.GetData<MovieWatchersPayload>().ViewerCount);
+
+        // Server-2 gửi snapshot trống (Client bên Server-2 đã thoát) -> giảm về 2
+        tcpSrv.HandleRemoteWatchersSynced(new PeerWatchersSyncPayload { SourceServerId = "Server-2" });
+        Assert.Equal(0, tcpSrv.GetTotalShowtimeViewerCount(101));
+        Assert.Equal(0, tcpSrv.GetTotalMovieViewerCount(5));
+        Assert.NotNull(connMgr);
+    }
 }

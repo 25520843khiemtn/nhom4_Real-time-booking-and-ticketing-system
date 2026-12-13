@@ -1,7 +1,7 @@
 # 🎬 Hệ Thống Đặt Vé Xem Phim Thời Gian Thực (Real-Time Booking & Ticketing System)
 
 > **Đồ án môn học:** Lập Trình Mạng Căn Bản (NT106) — **Nhóm 4**  
-> Ứng dụng đặt vé xem phim đa máy khách (WinForms) kết hợp cụm đa máy chủ (**Multi-Server Cluster**), **TCP Load Balancer** hỗ trợ **Auto-Failover**, mã hóa **TLS 1.2**, khóa ghế mức dòng trên **SQL Server**, thanh toán & soát vé **QR Real-time**, **Gmail OTP / E-Ticket** và **Trợ lý AI**.
+> Ứng dụng đặt vé xem phim đa máy khách (WinForms) kết hợp cụm đa máy chủ (**Multi-Server Cluster**), **TCP Load Balancer** hỗ trợ **Auto-Failover & Self-Healing (tự sinh Server dự phòng)**, mã hóa **TLS 1.2**, khóa ghế mức dòng trên **SQL Server**, thanh toán & soát vé **QR Real-time**, **Gmail OTP / E-Ticket QR** và **Trợ lý AI**.
 
 ![.NET Framework](https://img.shields.io/badge/.NET%20Framework-4.7.2-512BD4?style=flat-square&logo=dotnet)
 ![C#](https://img.shields.io/badge/C%23-7.3-239120?style=flat-square&logo=csharp)
@@ -40,27 +40,30 @@
 
 ```mermaid
 flowchart LR
-    C1["WinForms Client 1"] -->|TCP + TLS 1.2| LB["TCP Load Balancer (:9000)<br/>Least Connections + Health Check"]
+    C1["WinForms Client 1"] -->|TCP + TLS 1.2| LB["TCP Load Balancer (:9000)<br/>Least Connections + Health Check<br/>+ Self-Healing Auto-Spawn"]
     C2["WinForms Client 2..N"] -->|TCP + TLS 1.2| LB
 
     LB -->|Forward TLS| S1["Server Node 1 (:8001)<br/>HTTP QR/Board/CheckIn (:9001)"]
     LB -->|Failover / Forward TLS| S2["Server Node 2 (:8002)<br/>HTTP QR/Board/CheckIn (:9002)"]
+    LB -.->|"Auto-Heal khi 0 ONLINE"| S3["Server-3, Server-4... (:8003+)<br/>Tự động bật & nối SQL"]
 
-    S1 <-->|"PeerSync (TLS + PeerToken)<br/>Seat / Chat / Announcement"| S2
+    S1 <-->|"PeerSync (TLS + PeerToken)<br/>Seat / Chat / Watchers / Announce"| S2
 
     S1 --> DB[("SQL Server<br/>TicketBookingDB<br/>UPDLOCK + ROWLOCK")]
     S2 --> DB
+    S3 -.-> DB
 
-    S1 --> SMTP["Gmail SMTP<br/>OTP & Vé điện tử QR"]
+    S1 --> SMTP["Gmail SMTP<br/>OTP & Vé điện tử QR RGB24"]
     S1 --> AI["Gemini AI API<br/>Tư vấn phim & lịch chiếu"]
     PHONE["Điện thoại / Trình duyệt LAN"] -->|"HTTP /pay, /checkin, /board"| S1
 ```
 
 ### Luồng hoạt động chính
 - **Client** kết nối qua **Load Balancer (`:9000`)** bằng phiên mã hóa **TLS 1.2** (Load Balancer chuyển tiếp trực tiếp luồng byte TLS — *TLS Passthrough*).
-- **Load Balancer** phân tải theo thuật toán **Least Connections + Round-Robin**, tự động kiểm tra sức khỏe bằng gói `PING (Probe=true)` định kỳ. Khi **Server-1** tắt hoặc gặp sự cố, Client tự động **Auto-Failover** sang **Server-2**, tự đăng nhập lại và khôi phục trạng thái ghế đang giữ mà không văng ứng dụng.
+- **Load Balancer** phân tải theo thuật toán **Least Connections + Round-Robin**, tự động kiểm tra sức khỏe bằng gói `PING (Probe=true)` định kỳ mỗi **3 giây** và tự in sẵn danh sách **IPv4 LAN** khi khởi động. Khi **Server-1** tắt hoặc gặp sự cố, Client tự động **Auto-Failover** sang **Server-2**, tự đăng nhập lại và khôi phục trạng thái ghế đang giữ mà không văng ứng dụng.
+- **Tự phục hồi khi sập toàn cụm (Self-Healing Auto-Spawn):** Nếu **cả `Server-1` và `Server-2` cùng sập** (`0 ONLINE`), Load Balancer lập tức tự mở cửa sổ **`Server-3 (:8003)`** (`--autostart`, dùng chung SQL Server), chờ phản hồi TLS `PONG` rồi chuyển toàn bộ Client sang chỉ sau ~3 giây. Nếu `Server-3` tiếp tục sập, hệ thống tự sinh nối tiếp **`Server-4 (:8004)`**, **`Server-5 (:8005)`**... (có giới hạn `MaxAutoSpawnedServers`, cooldown và **Circuit Breaker** chống treo máy).
 - **Cụm Server** dùng chung cơ sở dữ liệu **SQL Server (`TicketBookingDB`)** với khóa mức dòng nguyên tử (`UPDATE ... WITH (UPDLOCK, ROWLOCK)` + retry deadlock `1205`) để đảm bảo **không bao giờ bán trùng ghế (Zero Double-Booking)** kể cả khi 50 bot cùng tranh 1 ghế qua 2 Server khác nhau.
-- Các sự kiện ghế (`SEAT_UPDATED`), phòng chat phim (`MOVIE_CHAT_MESSAGE`) và thông báo hệ thống (`SYSTEM_ANNOUNCEMENT`) được đồng bộ tức thì giữa các Node qua **PeerSync** và phát broadcast xuống mọi Client.
+- Các sự kiện ghế (`SEAT_UPDATED`), số người đang xem phim/suất chiếu (`SERVER_SYNC_WATCHERS`), phòng chat phim (`MOVIE_CHAT_MESSAGE`) và thông báo hệ thống (`SYSTEM_ANNOUNCEMENT`) được đồng bộ tức thì giữa các Node qua **PeerSync** và phát broadcast xuống mọi Client.
 
 ---
 
@@ -115,22 +118,23 @@ nhom4_Real-time booking and ticketing system/
   - Tách 2 tab trực quan: **`PHIM ĐANG CHIẾU (12)`** và **`PHIM SẮP CHIẾU (3)`** (có badge `SẮP CHIẾU` và khóa nút mua vé).
   - Đầy đủ Poster, Đạo diễn, Diễn viên, Thể loại, Thời lượng, Rated độ tuổi (`P / T13 / T16 / T18`), Ngôn ngữ và Nội dung tóm tắt.
   - Tìm kiếm không dấu tiếng Việt, lọc theo **Thể loại** và **Độ tuổi**.
-  - **Đánh giá sao & Bình luận khán giả** (gắn huy hiệu `✓ Đã mua vé` với khách đã mua vé thật) + **Phòng Chat thảo luận phim Live**.
+  - **Đánh giá sao & Bình luận khán giả** (gắn huy hiệu `✓ Đã mua vé` với khách đã mua vé thật) + **Phòng Chat thảo luận phim Live** + **Live Presence xem phim** (`● Đang có X người xem phim này` ngay trên header trang chi tiết phim, đồng bộ toàn cụm Multi-Server).
 - **Lịch chiếu tự động lặp lại hằng ngày (Rolling 7 ngày):**
   - Server tự động duy trì sẵn **6 khung giờ cố định mỗi ngày** (`09:30`, `12:15`, `15:00`, `17:45`, `20:15`, `22:45`) cho toàn bộ 12 phim đang chiếu trong **7 ngày liên tiếp** tính từ ngày hiện tại (tự sinh thêm khi qua `00:00` đêm hoặc mỗi khi mở lại Server dù sau 1 tháng).
   - Các suất đã qua giờ trong ngày hôm nay hiển thị làm xám `(Đã qua giờ)` và bị khóa bấm ở cả Client lẫn Server.
 - **Sơ đồ 48 ghế Real-time (`A1–F8`):**
   - 3 hạng ghế với bảng giá chuẩn rạp: **Thường** (`A–B`), **VIP** (`C–E`, `+15.000đ`), **Couple** (`F`, `+25.000đ/ghế`, tự động chọn/hủy và kiểm soát bắt buộc đi theo cặp `F1–F2`, `F3–F4`, `F5–F6`, `F7–F8`).
   - Giữ ghế đồng hồ đếm ngược **5 phút**, tự động nhả ghế khi hết giờ; cập nhật màu ghế tức thì cho tất cả máy khác đang xem.
-  - **Live Presence:** Hiển thị số người đang cùng xem suất chiếu theo thời gian thực (`● Đang có X người xem suất chiếu này`).
+  - **Live Presence đa Server:** Hiển thị số người đang cùng xem ở cả màn hình **mô tả phim** (`VIEW_MOVIE`) lẫn màn hình **chọn ghế suất chiếu** (`VIEW_SHOWTIME`), đồng bộ tức thì giữa `Server-1` và `Server-2` qua `SERVER_SYNC_WATCHERS` (có TTL 30s tự dọn khi Server peer sập).
 - **Combo Bắp Nước, Voucher & Thanh toán QR:**
   - Menu **10 món Combo Bắp Nước** theo nhóm + áp dụng **4 mã giảm giá Voucher** có kiểm tra điều kiện thực tế tại Server.
   - Tạo **mã QR thanh toán** để quét bằng điện thoại mở form web *Xác nhận / Hủy thanh toán* (có nút dự phòng mở ngay trên trình duyệt máy tính).
-  - Thanh toán thành công tự động **gửi Vé Điện Tử kèm hình ảnh mã QR về Gmail** và lưu vào **Lịch sử mua vé** (hỗ trợ xuất file biên nhận `.txt`).
+  - Thanh toán thành công tự động **gửi Vé Điện Tử kèm hình ảnh mã QR về Gmail** (chuẩn MIME `multipart/alternative` gồm `text/plain` + `text/html` giảm Spam, ảnh QR PNG **RGB 24-bit** tương thích mọi app mail, `ContentId` duy nhất cho từng vé kèm file đính kèm `VeDienTu_GD#.png` và tự rút gọn payload nếu đặt quá nhiều ghế) và lưu vào **Lịch sử mua vé** (hỗ trợ xuất file biên nhận `.txt`).
 - **Trợ lý AI tư vấn phim (`FrmAI`):** Tích hợp Gemini AI trả lời gợi ý phim, giờ chiếu và hỗ trợ khách hàng trực tiếp trong app.
 
 ### 2. Phía Server & Công Cụ Quản Trị (Admin Tools)
-- **Server Dashboard (Cyber Dark Theme):** Theo dõi kết nối, log phân màu theo sự kiện, chọn chế độ chạy **SQL Server** hoặc **RAM Mode**.
+- **Server Dashboard (Cyber Dark Theme):** Theo dõi kết nối, log phân màu theo sự kiện, chọn chế độ chạy **SQL Server** hoặc **RAM Mode**, và ô chọn **`ĐỊA CHỈ IPv4 (BIND / LAN)`** (`0.0.0.0` hoặc IPv4 mạng LAN cụ thể, hỗ trợ cờ `--ip`, tự đồng bộ IP này sang cổng QR HTTP).
+- **TCP Load Balancer với Self-Healing (`TicketBooking.LoadBalancer`):** Tự in địa chỉ IPv4 LAN khi khởi động, tự động sinh `Server-3`, `Server-4`... khi toàn bộ Server sập (`AutoSpawnBackupEnabled=true` trong `App.config`), kèm phím tắt **`[H]`** để chủ động sinh nóng thêm Server dự phòng khi thuyết trình.
 - **Quản lý Suất chiếu (`FrmShowtimeAdmin`):** Thêm / Sửa / Xóa suất chiếu, kiểm tra trùng lịch phòng, bảo vệ không cho sửa giá/phòng khi đã có ghế giữ hoặc đã bán.
 - **Báo cáo Doanh thu & Xuất CSV (`FrmRevenueDashboard`):** Biểu đồ doanh thu 7 ngày, KPI vé/combo/voucher/tỷ lệ check-in, xuất báo cáo `.csv` (UTF-8 BOM, chống CSV Injection).
 - **Soát Vé QR Chống Dùng Lại 2 Lần (`FrmTicketCheckin` & `/checkin`):** Quét mã QR từ vé Gmail hoặc nhập mã `#GD...`; quét lần 1 xác nhận hợp lệ, quét lần 2 lập tức cảnh báo `ALREADY_USED`. Cổng web `/checkin` trên điện thoại nhân viên được bảo vệ bằng mã PIN.
@@ -208,13 +212,20 @@ dotnet build "nhom4_Real-time booking and ticketing system.slnx"
 
 ### Cách 2: Chạy Server máy A — Client máy B (Chung Wi-Fi / Hotspot)
 1. **Trên máy chạy Server (Máy A):**
-   - Bấm chuột phải **`scripts\open_firewall_lan.bat`** → chọn **Run as administrator** để mở 5 cổng `9000, 8001, 8002, 9001, 9002` và lấy địa chỉ **IPv4** của máy A (ví dụ `192.168.1.15`).
-   - Chạy **`scripts\start_cluster_demo.bat`**.
+   - Bấm chuột phải **`scripts\open_firewall_lan.bat`** → chọn **Run as administrator** để mở các cổng mạng LAN (`9000, 8001, 8002, 9001, 9002`) và lấy địa chỉ **IPv4** của máy A (ví dụ `192.168.1.15`).
+   - Chạy **`scripts\start_cluster_demo.bat`** (hoặc mở tay `LoadBalancer` + `Server-1` + `Server-2`; trên giao diện Server có thể chọn IPv4 ở ô **`ĐỊA CHỈ IPv4 (BIND / LAN)`** hoặc để `0.0.0.0`, và nhớ điền ô **`CLUSTER PEERS (CSV)`** của Server-1 là `127.0.0.1:8002`, Server-2 là `127.0.0.1:8001` để đồng bộ ghế/chat/số người xem giữa 2 Node).
+   - Cửa sổ `Load Balancer` sẽ tự in sẵn địa chỉ IPv4 LAN (ví dụ `192.168.1.15:9000`) ngay lúc khởi động.
 2. **Trên máy Client khác (Máy B — không cần cài SQL Server hay Visual Studio):**
    - Copy nguyên thư mục `nhom4_Real-time booking and ticketing system\bin\Debug\` sang máy B.
    - Chạy `nhom4_Real-time booking and ticketing system.exe`.
    - Đổi ô **IP Load Balancer** thành **IPv4 của máy A** (ví dụ `192.168.1.15`), giữ nguyên **Port `9000`**, rồi đăng nhập.
    - *(Mẹo khi báo cáo trên lớp: phát Hotspot 4G từ điện thoại cho các máy cùng bắt vào để tránh Wi-Fi trường chặn LAN).*
+
+### Phím tắt điều khiển trên cửa sổ Load Balancer
+- **`[S]`**: In bảng thống kê phân tải & trạng thái ONLINE/OFFLINE của các Server Node.
+- **`[H]`**: Chủ động sinh nóng thêm 1 Server dự phòng (`Server-3`, `Server-4`...) phục vụ demo Scale-Out.
+- **`[C]`**: Xóa màn hình console và in lại bảng phân tải.
+- **`[Q]`**: Dừng Load Balancer.
 
 ### Cách 3: Hai máy khác mạng qua Internet
 - Chạy **`scripts\start_internet_tunnel.bat`** (cần `ngrok` — chi tiết xem thêm tại `docs/LAN_INTERNET_SETUP.md`) hoặc dùng **Radmin VPN / ZeroTier** rồi kết nối như Cách 2.
@@ -226,9 +237,10 @@ dotnet build "nhom4_Real-time booking and ticketing system.slnx"
 ### Cổng mạng mặc định
 | Thành phần | Cổng mặc định | Chức năng |
 | :--- | :---: | :--- |
-| **Load Balancer** | `9000` | Điểm kết nối chính của tất cả Client (`TCP + TLS Passthrough`) |
+| **Load Balancer** | `9000` | Điểm kết nối chính của tất cả Client (`TCP + TLS Passthrough + Self-Healing`) |
 | **Server-1 (TCP / HTTP)** | `8001` / `9001` | Xử lý đặt vé TLS & cổng Web QR / Soát vé / TV Sảnh |
 | **Server-2 (TCP / HTTP)** | `8002` / `9002` | Node dự phòng Active-Active (PeerSync với Server-1) |
+| **Server-3, 4... (Auto-Heal)** | `8003+` / `9003+` | Tự động sinh nối tiếp khi toàn bộ cụm Server sập (cấu hình trong `LoadBalancer/App.config`) |
 
 ### Đường dẫn Web nội bộ (mở trên trình duyệt / điện thoại cùng Wi-Fi)
 - **Màn hình TV Sảnh Rạp:** `http://<IP_SERVER>:9001/board`
@@ -259,7 +271,7 @@ dotnet test "Tests/TicketBooking.Tests.sln"
 
 Phạm vi bao phủ:
 - **`BookingTests`**: Giữ/hủy/mua ghế, hết hạn 5 phút, tranh chấp đa luồng, phụ thu VIP/Couple, chặn mua lẻ ghế Couple ở Server, kiểm tra điều kiện Voucher & Combo, soát vé QR đa luồng chống dùng 2 lần, `IsComingSoonMovie`, chống CSV Injection, `BoundedLineReader` chống OOM DoS.
-- **`TransportTests`**: Bắt tay TLS 1.2, chứng thực Thumbprint, LoadBalancer Least Connections & Failover & chống giảm âm bộ đếm, `RequestHandler` (chặn giả mạo `UserId`, chặn `IsProbe`, rate-limit `LOGIN`, bắt buộc login cho Watchers/Chat, xác thực `PeerToken`), `RegistrationOtpManager`, `PaymentHttpServer` (QR confirm/cancel, Staff PIN `/checkin`, Security Headers, chống CSRF cross-origin), `MaskSensitiveJson`.
+- **`TransportTests`**: Bắt tay TLS 1.2, chứng thực Thumbprint, LoadBalancer Least Connections & Failover & chống giảm âm bộ đếm & **Self-Healing Auto-Spawn (`Server-3 -> Server-4`, chống sinh trùng đa luồng, Circuit Breaker)**, `RequestHandler` (chặn giả mạo `UserId`, chặn `IsProbe`, rate-limit `LOGIN`, bắt buộc login cho Watchers/Chat, xác thực `PeerToken`, **đồng bộ `VIEW_SHOWTIME` / `VIEW_MOVIE` / `SERVER_SYNC_WATCHERS`**), `RegistrationOtpManager`, **ảnh QR PNG RGB 24-bit & Email MIME `text/plain` + unique CID + rút gọn QR 60 ghế**, `PaymentHttpServer` (QR confirm/cancel, Staff PIN `/checkin`, Security Headers, chống CSRF cross-origin), `MaskSensitiveJson`.
 
 > Xem thêm kịch bản trình diễn chi tiết từng bước để báo cáo tại [`docs/DEMO_CHECKLIST_10_DIEM.md`](docs/DEMO_CHECKLIST_10_DIEM.md).
 
@@ -275,6 +287,12 @@ Phạm vi bao phủ:
    - Chạy `scripts\open_firewall_lan.bat` bằng quyền **Administrator**; nếu Wi-Fi trường chặn kết nối ngang hàng, hãy dùng Hotspot phát từ điện thoại.
 4. **Không thấy mã OTP Gmail khi chưa cấu hình `smtp_config.txt`:**
    - Có thể bật tạm `<add key="AllowDevOtpInServerLog" value="true" />` trong `TicketBooking.Server/App.config` để xem mã OTP 6 số trực tiếp trên cửa sổ Log của Server khi demo offline.
+5. **Email vé điện tử lần đầu rơi vào Thư rác (Spam) trên Gmail:**
+   - Code đã chuẩn hóa MIME `multipart/alternative`, PNG RGB 24-bit và `ContentId` duy nhất. Tuy nhiên vì gửi bằng tài khoản Gmail cá nhân (`@gmail.com`), nếu hộp thư nhận trước đó từng đánh dấu thư là Spam thì Gmail mặc định chặn ảnh trong Spam — chỉ cần mở thư đó bấm **"Không phải thư rác" (Not Spam)** 1 lần duy nhất (và thêm địa chỉ gửi vào Danh bạ), từ các lần sau thư sẽ vào thẳng Hộp thư đến và hiện ảnh QR sắc nét ngay.
+6. **Bạn khác tải code từ GitHub về nhưng đăng nhập tài khoản đã tạo trên máy mình không được:**
+   - GitHub chỉ chứa mã nguồn và file script tạo DB trống ban đầu, **không chứa dữ liệu tài khoản cá nhân trong SQL Server** ở máy bạn. Nếu chạy độc lập trên máy mới, hãy đăng ký tài khoản mới; nếu muốn dùng chung dữ liệu/tài khoản, hãy chạy Server ở máy A và cho Client ở máy B nhập IPv4 LAN của máy A (xem Cách 2 ở trên).
+7. **2 Client cùng xem 1 phim/suất chiếu qua LoadBalancer nhưng chỉ thấy "1 người đang xem":**
+   - Kiểm tra ô **`CLUSTER PEERS (CSV)`** khi mở tay 2 Server: trên `Server-1` phải điền `127.0.0.1:8002` và trên `Server-2` điền `127.0.0.1:8001` (hoặc chạy bằng `scripts\start_cluster_demo.bat` sẽ tự điền sẵn).
 
 ---
 
