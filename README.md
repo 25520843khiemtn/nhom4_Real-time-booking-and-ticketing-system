@@ -65,6 +65,8 @@ flowchart LR
 - **Cụm Server** dùng chung cơ sở dữ liệu **SQL Server (`TicketBookingDB`)** với khóa mức dòng nguyên tử (`UPDATE ... WITH (UPDLOCK, ROWLOCK)` + retry deadlock `1205`) để đảm bảo **không bao giờ bán trùng ghế (Zero Double-Booking)** kể cả khi 50 bot cùng tranh 1 ghế qua 2 Server khác nhau.
 - Các sự kiện ghế (`SEAT_UPDATED`), số người đang xem phim/suất chiếu (`SERVER_SYNC_WATCHERS`), phòng chat phim (`MOVIE_CHAT_MESSAGE`) và thông báo hệ thống (`SYSTEM_ANNOUNCEMENT`) được đồng bộ tức thì giữa các Node qua **PeerSync** và phát broadcast xuống mọi Client.
 
+> 🗺️ **Sơ đồ Topology tương tác (Archify HTML offline):** Xem file [docs/cinema-booking-topology.html](docs/cinema-booking-topology.html) (mở trực tiếp bằng trình duyệt sau khi pull/tải repo — hỗ trợ Dark/Light mode, 4 góc nhìn thuyết trình *Đặt vé & Khóa ghế*, *Failover & Self-Healing*, *Đồng bộ Realtime & Watchers*, *Mini HTTP QR, TV & AI* cùng link dẫn chiếu dòng mã nguồn GitHub cho từng thành phần).
+
 ---
 
 ## 📁 Cấu Trúc Thư Mục Dự Án
@@ -99,6 +101,7 @@ nhom4_Real-time booking and ticketing system/
 │   ├── open_firewall_lan.bat                           # Mở 5 cổng Firewall để chơi nhiều máy chung Wi-Fi
 │   └── start_internet_tunnel.bat                       # Mở đường hầm TCP qua Internet (ngrok)
 └── docs/                                               # Tài liệu hướng dẫn chi tiết
+    ├── cinema-booking-topology.html                    # Sơ đồ Topology kiến trúc tương tác (Archify offline)
     ├── DEMO_CHECKLIST_10_DIEM.md                       # Kịch bản thuyết trình & demo 10 điểm
     ├── GMAIL_OTP_SETUP.md                              # Hướng dẫn tạo Gmail App Password
     ├── LAN_INTERNET_SETUP.md                           # Hướng dẫn chạy đa máy LAN & Internet
