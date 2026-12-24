@@ -38,25 +38,13 @@
 
 ## 🏛 Kiến Trúc Hệ Thống
 
-```mermaid
-flowchart LR
-    C1["WinForms Client 1"] -->|TCP + TLS 1.2| LB["TCP Load Balancer (:9000)<br/>Least Connections + Health Check<br/>+ Self-Healing Auto-Spawn"]
-    C2["WinForms Client 2..N"] -->|TCP + TLS 1.2| LB
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/cinema-booking-topology-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/cinema-booking-topology-light.svg">
+  <img alt="Topology Hệ Thống Đặt Vé Xem Phim Realtime (Nhóm 4 — NT106)" src="docs/cinema-booking-topology-light.svg" width="100%">
+</picture>
 
-    LB -->|Forward TLS| S1["Server Node 1 (:8001)<br/>HTTP QR/Board/CheckIn (:9001)"]
-    LB -->|Failover / Forward TLS| S2["Server Node 2 (:8002)<br/>HTTP QR/Board/CheckIn (:9002)"]
-    LB -.->|"Auto-Heal khi 0 ONLINE"| S3["Server-3, Server-4... (:8003+)<br/>Tự động bật & nối SQL"]
-
-    S1 <-->|"PeerSync (TLS + PeerToken)<br/>Seat / Chat / Watchers / Announce"| S2
-
-    S1 --> DB[("SQL Server<br/>TicketBookingDB<br/>UPDLOCK + ROWLOCK")]
-    S2 --> DB
-    S3 -.-> DB
-
-    S1 --> SMTP["Gmail SMTP<br/>OTP & Vé điện tử QR RGB24"]
-    S1 --> AI["Gemini AI API<br/>Tư vấn phim & lịch chiếu"]
-    PHONE["Điện thoại / Trình duyệt LAN"] -->|"HTTP /pay, /checkin, /board"| S1
-```
+> 🗺️ **Bản tương tác đầy đủ (Archify HTML offline):** Tải hoặc mở [docs/cinema-booking-topology.html](docs/cinema-booking-topology.html) bằng trình duyệt để phóng to, bật/tắt luồng chuyển động, xem 4 góc nhìn thuyết trình (*Đặt vé & Khóa ghế*, *Failover & Self-Healing*, *Đồng bộ Realtime & Watchers*, *Mini HTTP QR, TV & AI*) và bấm vào từng thành phần để mở thẳng dòng code GitHub tương ứng.
 
 ### Luồng hoạt động chính
 - **Client** kết nối qua **Load Balancer (`:9000`)** bằng phiên mã hóa **TLS 1.2** (Load Balancer chuyển tiếp trực tiếp luồng byte TLS — *TLS Passthrough*).
@@ -64,8 +52,6 @@ flowchart LR
 - **Tự phục hồi khi sập toàn cụm (Self-Healing Auto-Spawn):** Nếu **cả `Server-1` và `Server-2` cùng sập** (`0 ONLINE`), Load Balancer lập tức tự mở cửa sổ **`Server-3 (:8003)`** (`--autostart`, dùng chung SQL Server), chờ phản hồi TLS `PONG` rồi chuyển toàn bộ Client sang chỉ sau ~3 giây. Nếu `Server-3` tiếp tục sập, hệ thống tự sinh nối tiếp **`Server-4 (:8004)`**, **`Server-5 (:8005)`**... (có giới hạn `MaxAutoSpawnedServers`, cooldown và **Circuit Breaker** chống treo máy).
 - **Cụm Server** dùng chung cơ sở dữ liệu **SQL Server (`TicketBookingDB`)** với khóa mức dòng nguyên tử (`UPDATE ... WITH (UPDLOCK, ROWLOCK)` + retry deadlock `1205`) để đảm bảo **không bao giờ bán trùng ghế (Zero Double-Booking)** kể cả khi 50 bot cùng tranh 1 ghế qua 2 Server khác nhau.
 - Các sự kiện ghế (`SEAT_UPDATED`), số người đang xem phim/suất chiếu (`SERVER_SYNC_WATCHERS`), phòng chat phim (`MOVIE_CHAT_MESSAGE`) và thông báo hệ thống (`SYSTEM_ANNOUNCEMENT`) được đồng bộ tức thì giữa các Node qua **PeerSync** và phát broadcast xuống mọi Client.
-
-> 🗺️ **Sơ đồ Topology tương tác (Archify HTML offline):** Xem file [docs/cinema-booking-topology.html](docs/cinema-booking-topology.html) (mở trực tiếp bằng trình duyệt sau khi pull/tải repo — hỗ trợ Dark/Light mode, 4 góc nhìn thuyết trình *Đặt vé & Khóa ghế*, *Failover & Self-Healing*, *Đồng bộ Realtime & Watchers*, *Mini HTTP QR, TV & AI* cùng link dẫn chiếu dòng mã nguồn GitHub cho từng thành phần).
 
 ---
 
@@ -102,6 +88,8 @@ nhom4_Real-time booking and ticketing system/
 │   └── start_internet_tunnel.bat                       # Mở đường hầm TCP qua Internet (ngrok)
 └── docs/                                               # Tài liệu hướng dẫn chi tiết
     ├── cinema-booking-topology.html                    # Sơ đồ Topology kiến trúc tương tác (Archify offline)
+    ├── cinema-booking-topology-light.svg               # Ảnh SVG Topology (nền Sáng cho GitHub README)
+    ├── cinema-booking-topology-dark.svg                # Ảnh SVG Topology (nền Tối cho GitHub README)
     ├── DEMO_CHECKLIST_10_DIEM.md                       # Kịch bản thuyết trình & demo 10 điểm
     ├── GMAIL_OTP_SETUP.md                              # Hướng dẫn tạo Gmail App Password
     ├── LAN_INTERNET_SETUP.md                           # Hướng dẫn chạy đa máy LAN & Internet
